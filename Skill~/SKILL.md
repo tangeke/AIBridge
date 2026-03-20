@@ -202,7 +202,7 @@ AIBridgeCLI.exe compile dotnet --raw
 
 | Parameter | Description | Default |
 |-----------|-------------|---------|
-| `--solution` | Solution file path | `ET.sln` |
+| `--solution` | Solution file path; omit to auto-detect `*.sln` in project root | - |
 | `--configuration` | Build configuration | `Debug` |
 | `--verbosity` | MSBuild verbosity | `minimal` |
 | `--timeout` | Timeout in ms | `300000` |

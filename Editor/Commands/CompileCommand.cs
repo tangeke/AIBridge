@@ -152,18 +152,16 @@ namespace AIBridge.Editor
         /// </summary>
         private CommandResult RunDotnetBuild(CommandRequest request)
         {
-            var solution = request.GetParam("solution", "ET.sln");
+            var solution = request.GetParam("solution", string.Empty);
             var configuration = request.GetParam("configuration", "Debug");
             var verbosity = request.GetParam("verbosity", "minimal");
             var timeoutMs = request.GetParam("timeout", 120000);
 
-            // Find solution file
             var projectRoot = Path.GetDirectoryName(Application.dataPath);
-            var solutionPath = Path.Combine(projectRoot, solution);
-
-            if (!File.Exists(solutionPath))
+            var resolvedSolution = ResolveSolutionPath(projectRoot, solution);
+            if (!resolvedSolution.Success)
             {
-                return CommandResult.Failure(request.id, $"Solution file not found: {solutionPath}");
+                return CommandResult.Failure(request.id, resolvedSolution.Error);
             }
 
             var stopwatch = Stopwatch.StartNew();
@@ -176,7 +174,7 @@ namespace AIBridge.Editor
                 var startInfo = new ProcessStartInfo
                 {
                     FileName = "dotnet",
-                    Arguments = $"build \"{solutionPath}\" --configuration {configuration} --verbosity {verbosity} --no-incremental",
+                    Arguments = $"build \"{resolvedSolution.SolutionPath}\" --configuration {configuration} --verbosity {verbosity} --no-incremental",
                     WorkingDirectory = projectRoot,
                     UseShellExecute = false,
                     RedirectStandardOutput = true,
@@ -235,7 +233,8 @@ namespace AIBridge.Editor
                     return CommandResult.Success(request.id, new
                     {
                         action = "dotnet",
-                        solution = solution,
+                        solution = Path.GetFileName(resolvedSolution.SolutionPath),
+                        solutionPath = resolvedSolution.SolutionPath,
                         configuration = configuration,
                         exitCode = exitCode,
                         success = success,
@@ -253,6 +252,39 @@ namespace AIBridge.Editor
                 stopwatch.Stop();
                 return CommandResult.Failure(request.id, $"Failed to run dotnet build: {ex.Message}");
             }
+        }
+
+        private SolutionPathResolution ResolveSolutionPath(string projectRoot, string requestedSolution)
+        {
+            if (!string.IsNullOrWhiteSpace(requestedSolution))
+            {
+                var explicitPath = Path.GetFullPath(Path.Combine(projectRoot, requestedSolution));
+                return File.Exists(explicitPath)
+                    ? SolutionPathResolution.CreateSuccess(explicitPath)
+                    : SolutionPathResolution.CreateFailure($"Solution file not found: {explicitPath}");
+            }
+
+            var solutionFiles = Directory.GetFiles(projectRoot, "*.sln", SearchOption.TopDirectoryOnly);
+            if (solutionFiles.Length == 0)
+            {
+                return SolutionPathResolution.CreateFailure("No solution file found in the Unity project root. Use --solution <path> to specify one.");
+            }
+
+            if (solutionFiles.Length == 1)
+            {
+                return SolutionPathResolution.CreateSuccess(solutionFiles[0]);
+            }
+
+            foreach (var candidate in solutionFiles)
+            {
+                if (Path.GetFileName(candidate).Equals("Assembly-CSharp.sln", StringComparison.OrdinalIgnoreCase))
+                {
+                    return SolutionPathResolution.CreateSuccess(candidate);
+                }
+            }
+
+            var candidates = string.Join(", ", Array.ConvertAll(solutionFiles, Path.GetFileName));
+            return SolutionPathResolution.CreateFailure($"Multiple solution files found in the Unity project root: {candidates}. Use --solution <path> to choose one.");
         }
 
         /// <summary>
@@ -308,6 +340,31 @@ namespace AIBridge.Editor
             }
 
             return result;
+        }
+
+        private sealed class SolutionPathResolution
+        {
+            public bool Success { get; private set; }
+            public string SolutionPath { get; private set; }
+            public string Error { get; private set; }
+
+            public static SolutionPathResolution CreateSuccess(string solutionPath)
+            {
+                return new SolutionPathResolution
+                {
+                    Success = true,
+                    SolutionPath = solutionPath
+                };
+            }
+
+            public static SolutionPathResolution CreateFailure(string error)
+            {
+                return new SolutionPathResolution
+                {
+                    Success = false,
+                    Error = error
+                };
+            }
         }
     }
 }

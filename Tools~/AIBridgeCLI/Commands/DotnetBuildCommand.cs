@@ -60,25 +60,16 @@ namespace AIBridgeCLI.Commands
 
             try
             {
-                // Find project root
-                var projectRoot = FindProjectRoot(options.Solution);
-                if (projectRoot == null)
+                var resolvedSolution = ResolveSolution(options.Solution);
+                if (!resolvedSolution.Success)
                 {
                     result.Success = false;
-                    result.Error = $"Could not find solution file: {options.Solution}";
+                    result.Error = resolvedSolution.Error;
                     return result;
                 }
 
-                var solutionPath = Path.Combine(projectRoot, options.Solution);
-                if (!File.Exists(solutionPath))
-                {
-                    result.Success = false;
-                    result.Error = $"Solution file not found: {solutionPath}";
-                    return result;
-                }
-
-                result.SolutionPath = solutionPath;
-                result.ProjectRoot = projectRoot;
+                result.SolutionPath = resolvedSolution.SolutionPath;
+                result.ProjectRoot = resolvedSolution.ProjectRoot;
 
                 var stopwatch = Stopwatch.StartNew();
                 var allErrors = new List<BuildError>();
@@ -88,8 +79,8 @@ namespace AIBridgeCLI.Commands
                 var startInfo = new ProcessStartInfo
                 {
                     FileName = "dotnet",
-                    Arguments = $"build \"{solutionPath}\" --configuration {options.Configuration} --verbosity {options.Verbosity} --no-incremental",
-                    WorkingDirectory = projectRoot,
+                    Arguments = $"build \"{resolvedSolution.SolutionPath}\" --configuration {options.Configuration} --verbosity {options.Verbosity} --no-incremental",
+                    WorkingDirectory = resolvedSolution.ProjectRoot,
                     UseShellExecute = false,
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
@@ -107,7 +98,7 @@ namespace AIBridgeCLI.Commands
                         if (!string.IsNullOrEmpty(e.Data))
                         {
                             outputBuilder.AppendLine(e.Data);
-                            ParseMsBuildOutput(e.Data, allErrors, allWarnings, projectRoot);
+                            ParseMsBuildOutput(e.Data, allErrors, allWarnings, resolvedSolution.ProjectRoot);
                         }
                     };
 
@@ -116,7 +107,7 @@ namespace AIBridgeCLI.Commands
                         if (!string.IsNullOrEmpty(e.Data))
                         {
                             outputBuilder.AppendLine(e.Data);
-                            ParseMsBuildOutput(e.Data, allErrors, allWarnings, projectRoot);
+                            ParseMsBuildOutput(e.Data, allErrors, allWarnings, resolvedSolution.ProjectRoot);
                         }
                     };
 
@@ -158,10 +149,10 @@ namespace AIBridgeCLI.Commands
                         var excludeCodes = options.ExcludeCodes ?? filterConfig.ExcludeCodes.ToArray();
                         var hideWarnings = options.HideWarnings && filterConfig.HideWarnings;
 
-                        result.Errors = FilterErrors(allErrors, excludePaths, excludeCodes, projectRoot);
+                        result.Errors = FilterErrors(allErrors, excludePaths, excludeCodes, resolvedSolution.ProjectRoot);
                         result.Warnings = hideWarnings
                             ? new List<BuildError>()
-                            : FilterErrors(allWarnings, excludePaths, excludeCodes, projectRoot);
+                            : FilterErrors(allWarnings, excludePaths, excludeCodes, resolvedSolution.ProjectRoot);
                         result.FilteredErrorCount = allErrors.Count - result.Errors.Count;
                         result.FilteredWarningCount = hideWarnings
                             ? allWarnings.Count
@@ -190,42 +181,62 @@ namespace AIBridgeCLI.Commands
         }
 
         /// <summary>
-        /// Find project root by searching for solution file
+        /// Resolve the solution path from an explicit argument or by auto-detecting a Unity solution.
         /// </summary>
-        private static string FindProjectRoot(string solutionName)
+        private static SolutionResolution ResolveSolution(string solutionName)
         {
-            // Start from CLI exe location
             var exeDir = AppDomain.CurrentDomain.BaseDirectory;
             var currentDir = new DirectoryInfo(exeDir);
+            var requestedSolution = string.IsNullOrWhiteSpace(solutionName) ? null : solutionName.Trim();
 
-            // Search up to 10 levels
             for (int i = 0; i < 10 && currentDir != null; i++)
             {
-                var solutionPath = Path.Combine(currentDir.FullName, solutionName);
-                if (File.Exists(solutionPath))
+                var resolution = TryResolveInDirectory(currentDir.FullName, requestedSolution);
+                if (resolution != null)
                 {
-                    return currentDir.FullName;
+                    return resolution;
                 }
+
                 currentDir = currentDir.Parent;
             }
 
-            // Try common Unity project structure: Tools~/CLI -> Package -> Packages -> ProjectRoot
-            currentDir = new DirectoryInfo(exeDir);
-            for (int i = 0; i < 6 && currentDir != null; i++)
+            if (!string.IsNullOrEmpty(requestedSolution))
             {
-                currentDir = currentDir.Parent;
+                return SolutionResolution.CreateFailure($"Could not find solution file: {requestedSolution}");
             }
 
-            if (currentDir != null)
+            return SolutionResolution.CreateFailure("Could not auto-detect a solution file. Use --solution <path> to specify one.");
+        }
+
+        private static SolutionResolution TryResolveInDirectory(string directory, string requestedSolution)
+        {
+            if (!string.IsNullOrEmpty(requestedSolution))
             {
-                var solutionPath = Path.Combine(currentDir.FullName, solutionName);
-                if (File.Exists(solutionPath))
+                var solutionPath = Path.GetFullPath(Path.Combine(directory, requestedSolution));
+                return File.Exists(solutionPath) ? SolutionResolution.CreateSuccess(directory, solutionPath) : null;
+            }
+
+            var solutionFiles = Directory.GetFiles(directory, "*.sln", SearchOption.TopDirectoryOnly);
+            if (solutionFiles.Length == 0)
+            {
+                return null;
+            }
+
+            if (solutionFiles.Length == 1)
+            {
+                return SolutionResolution.CreateSuccess(directory, solutionFiles[0]);
+            }
+
+            foreach (var candidate in solutionFiles)
+            {
+                if (Path.GetFileName(candidate).Equals("Assembly-CSharp.sln", StringComparison.OrdinalIgnoreCase))
                 {
-                    return currentDir.FullName;
+                    return SolutionResolution.CreateSuccess(directory, candidate);
                 }
             }
 
-            return null;
+            var candidates = string.Join(", ", Array.ConvertAll(solutionFiles, Path.GetFileName));
+            return SolutionResolution.CreateFailure($"Multiple solution files found in {directory}: {candidates}. Use --solution <path> to choose one.");
         }
 
         /// <summary>
@@ -327,7 +338,7 @@ namespace AIBridgeCLI.Commands
     /// </summary>
     public class DotnetBuildOptions
     {
-        public string Solution { get; set; } = "ET.sln";
+        public string Solution { get; set; }
         public string Configuration { get; set; } = "Debug";
         public string Verbosity { get; set; } = "minimal";
         public int TimeoutMs { get; set; } = 300000; // 5 minutes default
@@ -399,6 +410,33 @@ namespace AIBridgeCLI.Commands
                 },
                 ExcludeCodes = new List<string>(),
                 HideWarnings = true
+            };
+        }
+    }
+
+    internal sealed class SolutionResolution
+    {
+        public bool Success { get; private set; }
+        public string ProjectRoot { get; private set; }
+        public string SolutionPath { get; private set; }
+        public string Error { get; private set; }
+
+        public static SolutionResolution CreateSuccess(string projectRoot, string solutionPath)
+        {
+            return new SolutionResolution
+            {
+                Success = true,
+                ProjectRoot = projectRoot,
+                SolutionPath = solutionPath
+            };
+        }
+
+        public static SolutionResolution CreateFailure(string error)
+        {
+            return new SolutionResolution
+            {
+                Success = false,
+                Error = error
             };
         }
     }

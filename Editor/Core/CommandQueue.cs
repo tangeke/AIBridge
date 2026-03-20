@@ -7,9 +7,12 @@ namespace AIBridge.Editor
     /// </summary>
     public class CommandQueue
     {
+        private const int DefaultMaxProcessedIds = 1000;
+
         private readonly Queue<CommandRequest> _queue = new Queue<CommandRequest>();
         private readonly object _lock = new object();
         private readonly HashSet<string> _processedIds = new HashSet<string>();
+        private readonly Queue<string> _processedOrder = new Queue<string>();
 
         /// <summary>
         /// Number of pending commands
@@ -44,6 +47,8 @@ namespace AIBridge.Editor
                 }
 
                 _processedIds.Add(request.id);
+                _processedOrder.Enqueue(request.id);
+                TrimProcessedIdsLocked(DefaultMaxProcessedIds);
                 _queue.Enqueue(request);
                 return true;
             }
@@ -87,21 +92,37 @@ namespace AIBridge.Editor
             {
                 _queue.Clear();
                 _processedIds.Clear();
+                _processedOrder.Clear();
             }
         }
 
         /// <summary>
-        /// Clear processed IDs older than a certain count to prevent memory growth
+        /// Trim processed IDs to a bounded size to prevent memory growth.
         /// </summary>
-        public void TrimProcessedIds(int maxCount = 1000)
+        public void TrimProcessedIds(int maxCount = DefaultMaxProcessedIds)
         {
             lock (_lock)
             {
-                if (_processedIds.Count > maxCount)
+                TrimProcessedIdsLocked(maxCount);
+            }
+        }
+
+        private void TrimProcessedIdsLocked(int maxCount)
+        {
+            var trimmed = 0;
+
+            while (_processedOrder.Count > maxCount)
+            {
+                var oldest = _processedOrder.Dequeue();
+                if (_processedIds.Remove(oldest))
                 {
-                    _processedIds.Clear();
-                    AIBridgeLogger.LogDebug("Trimmed processed IDs cache");
+                    trimmed++;
                 }
+            }
+
+            if (trimmed > 0)
+            {
+                AIBridgeLogger.LogDebug($"Trimmed processed IDs cache by {trimmed} entries");
             }
         }
     }

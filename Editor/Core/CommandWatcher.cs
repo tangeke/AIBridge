@@ -16,10 +16,14 @@ namespace AIBridge.Editor
         /// Timeout for stale command/result files (10 minutes)
         /// </summary>
         private static readonly TimeSpan StaleFileTimeout = TimeSpan.FromMinutes(10);
+        private static readonly TimeSpan CleanupInterval = TimeSpan.FromMinutes(1);
+        private static readonly TimeSpan ScreenshotCleanupInterval = TimeSpan.FromHours(1);
 
         private readonly string _commandsDir;
         private readonly string _resultsDir;
         private readonly CommandQueue _queue;
+        private DateTime _lastCleanupTimeUtc = DateTime.MinValue;
+        private DateTime _lastScreenshotCleanupTimeUtc = DateTime.MinValue;
 
         public CommandWatcher(string baseDir)
         {
@@ -57,7 +61,7 @@ namespace AIBridge.Editor
                 {
                     // Check if file is stale (older than timeout)
                     var fileInfo = new FileInfo(file);
-                    var fileAge = DateTime.Now - fileInfo.CreationTime;
+                    var fileAge = DateTime.UtcNow - fileInfo.LastWriteTimeUtc;
                     if (fileAge > StaleFileTimeout)
                     {
                         AIBridgeLogger.LogWarning($"Cleaning up stale command file: {Path.GetFileName(file)} (age: {fileAge.TotalMinutes:F1} minutes)");
@@ -111,14 +115,24 @@ namespace AIBridge.Editor
                 }
             }
 
-            // Periodically trim processed IDs
-            _queue.TrimProcessedIds();
+            RunMaintenanceIfNeeded();
+        }
 
-            // Cleanup stale result files and error files
-            CleanupStaleFiles();
+        private void RunMaintenanceIfNeeded()
+        {
+            var nowUtc = DateTime.UtcNow;
 
-            // Cleanup old screenshots (1 day retention)
-            ScreenshotCacheManager.CleanupOldScreenshots();
+            if (nowUtc - _lastCleanupTimeUtc >= CleanupInterval)
+            {
+                CleanupStaleFiles();
+                _lastCleanupTimeUtc = nowUtc;
+            }
+
+            if (nowUtc - _lastScreenshotCleanupTimeUtc >= ScreenshotCleanupInterval)
+            {
+                ScreenshotCacheManager.CleanupOldScreenshots();
+                _lastScreenshotCleanupTimeUtc = nowUtc;
+            }
         }
 
         /// <summary>
@@ -135,7 +149,7 @@ namespace AIBridge.Editor
                     foreach (var file in resultFiles)
                     {
                         var fileInfo = new FileInfo(file);
-                        var fileAge = DateTime.Now - fileInfo.CreationTime;
+                        var fileAge = DateTime.UtcNow - fileInfo.LastWriteTimeUtc;
                         if (fileAge > StaleFileTimeout)
                         {
                             File.Delete(file);
@@ -158,7 +172,7 @@ namespace AIBridge.Editor
                     foreach (var file in errorFiles)
                     {
                         var fileInfo = new FileInfo(file);
-                        var fileAge = DateTime.Now - fileInfo.CreationTime;
+                        var fileAge = DateTime.UtcNow - fileInfo.LastWriteTimeUtc;
                         if (fileAge > StaleFileTimeout)
                         {
                             File.Delete(file);

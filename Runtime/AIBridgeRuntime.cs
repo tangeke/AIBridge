@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using Newtonsoft.Json;
 using UnityEngine;
 
@@ -60,6 +61,10 @@ namespace AIBridge.Runtime
         // Handlers
         private readonly List<IAIBridgeHandler> _handlers = new List<IAIBridgeHandler>();
         private readonly List<IAIBridgeAsyncHandler> _asyncHandlers = new List<IAIBridgeAsyncHandler>();
+        private readonly Dictionary<string, List<IAIBridgeHandler>> _handlersByAction =
+            new Dictionary<string, List<IAIBridgeHandler>>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, List<IAIBridgeAsyncHandler>> _asyncHandlersByAction =
+            new Dictionary<string, List<IAIBridgeAsyncHandler>>(StringComparer.OrdinalIgnoreCase);
 
         // Timing
         private float _lastPollTime;
@@ -115,6 +120,7 @@ namespace AIBridge.Runtime
             if (handler != null && !_handlers.Contains(handler))
             {
                 _handlers.Add(handler);
+                IndexHandler(handler);
                 LogDebug($"Registered handler: {handler.GetType().Name}");
             }
         }
@@ -126,6 +132,7 @@ namespace AIBridge.Runtime
         {
             if (_handlers.Remove(handler))
             {
+                UnindexHandler(handler);
                 LogDebug($"Unregistered handler: {handler.GetType().Name}");
             }
         }
@@ -138,6 +145,7 @@ namespace AIBridge.Runtime
             if (handler != null && !_asyncHandlers.Contains(handler))
             {
                 _asyncHandlers.Add(handler);
+                IndexAsyncHandler(handler);
                 LogDebug($"Registered async handler: {handler.GetType().Name}");
             }
         }
@@ -149,6 +157,7 @@ namespace AIBridge.Runtime
         {
             if (_asyncHandlers.Remove(handler))
             {
+                UnindexAsyncHandler(handler);
                 LogDebug($"Unregistered async handler: {handler.GetType().Name}");
             }
         }
@@ -234,11 +243,12 @@ namespace AIBridge.Runtime
             LogDebug($"Processing command: {cmd.Action} - {cmd.Id}");
 
             AIBridgeRuntimeCommandResult result = null;
+            var action = cmd.Action ?? string.Empty;
 
             // Try async handlers first
-            foreach (var handler in _asyncHandlers)
+            if (_asyncHandlersByAction.TryGetValue(action, out var asyncHandlers))
             {
-                if (handler.SupportedActions != null && Array.IndexOf(handler.SupportedActions, cmd.Action) >= 0)
+                foreach (var handler in asyncHandlers)
                 {
                     if (handler.HandleCommandAsync(cmd, WriteResult))
                     {
@@ -249,9 +259,9 @@ namespace AIBridge.Runtime
             }
 
             // Try sync handlers
-            foreach (var handler in _handlers)
+            if (_handlersByAction.TryGetValue(action, out var handlers))
             {
-                if (handler.SupportedActions != null && Array.IndexOf(handler.SupportedActions, cmd.Action) >= 0)
+                foreach (var handler in handlers)
                 {
                     result = handler.HandleCommand(cmd);
                     if (result != null)
@@ -303,6 +313,83 @@ namespace AIBridge.Runtime
             if (enableDebugLog)
             {
                 Debug.Log($"[AIBridgeRuntime] {message}");
+            }
+        }
+
+        private void IndexHandler(IAIBridgeHandler handler)
+        {
+            foreach (var action in GetSupportedActions(handler.SupportedActions))
+            {
+                if (!_handlersByAction.TryGetValue(action, out var handlers))
+                {
+                    handlers = new List<IAIBridgeHandler>();
+                    _handlersByAction[action] = handlers;
+                }
+
+                if (!handlers.Contains(handler))
+                {
+                    handlers.Add(handler);
+                }
+            }
+        }
+
+        private void UnindexHandler(IAIBridgeHandler handler)
+        {
+            foreach (var action in GetSupportedActions(handler.SupportedActions))
+            {
+                if (_handlersByAction.TryGetValue(action, out var handlers))
+                {
+                    handlers.Remove(handler);
+                    if (handlers.Count == 0)
+                    {
+                        _handlersByAction.Remove(action);
+                    }
+                }
+            }
+        }
+
+        private void IndexAsyncHandler(IAIBridgeAsyncHandler handler)
+        {
+            foreach (var action in GetSupportedActions(handler.SupportedActions))
+            {
+                if (!_asyncHandlersByAction.TryGetValue(action, out var handlers))
+                {
+                    handlers = new List<IAIBridgeAsyncHandler>();
+                    _asyncHandlersByAction[action] = handlers;
+                }
+
+                if (!handlers.Contains(handler))
+                {
+                    handlers.Add(handler);
+                }
+            }
+        }
+
+        private void UnindexAsyncHandler(IAIBridgeAsyncHandler handler)
+        {
+            foreach (var action in GetSupportedActions(handler.SupportedActions))
+            {
+                if (_asyncHandlersByAction.TryGetValue(action, out var handlers))
+                {
+                    handlers.Remove(handler);
+                    if (handlers.Count == 0)
+                    {
+                        _asyncHandlersByAction.Remove(action);
+                    }
+                }
+            }
+        }
+
+        private static IEnumerable<string> GetSupportedActions(string[] actions)
+        {
+            if (actions == null)
+            {
+                yield break;
+            }
+
+            foreach (var action in actions.Where(a => !string.IsNullOrWhiteSpace(a)))
+            {
+                yield return action;
             }
         }
     }
