@@ -30,6 +30,10 @@ namespace AIBridge.Editor
                         return Find(request);
                     case "query":
                         return Query(request);
+                    case "explain_query":
+                        return ExplainQuery(request);
+                    case "resolver_diagnostics":
+                        return ResolverDiagnostics(request);
                     case "set_active":
                         return SetActive(request);
                     case "rename":
@@ -39,7 +43,7 @@ namespace AIBridge.Editor
                     case "get_info":
                         return GetInfo(request);
                     default:
-                        return CommandResult.Failure(request.id, $"Unknown action: {action}. Supported: create, destroy, find, query, set_active, rename, duplicate, get_info");
+                        return CommandResult.Failure(request.id, $"Unknown action: {action}. Supported: create, destroy, find, query, explain_query, resolver_diagnostics, set_active, rename, duplicate, get_info");
                 }
             }
             catch (Exception ex)
@@ -265,6 +269,167 @@ namespace AIBridge.Editor
             });
         }
 
+        private CommandResult ExplainQuery(CommandRequest request)
+        {
+            var nameContains = request.GetParam<string>("nameContains", null);
+            var globalId = request.GetParam<string>("globalId", null);
+            var pathContains = request.GetParam<string>("pathContains", null);
+            var pathEquals = NormalizePath(request.GetParam<string>("pathEquals", null));
+            var parentPath = NormalizePath(request.GetParam<string>("parentPath", null));
+            var tag = request.GetParam<string>("tag", null);
+            var layer = request.GetParam<string>("layer", null);
+            var withComponent = request.GetParam<string>("withComponent", null);
+            var includeInactive = request.GetParam("includeInactive", true);
+            var rootOnly = request.GetParam("rootOnly", false);
+            var prefabOnly = request.GetParam("prefabOnly", false);
+            var directChildrenOnly = request.GetParam("directChildrenOnly", false);
+            var depth = request.HasParam("depth") ? request.GetParam("depth", -1) : -1;
+
+            var scope = SceneGameObjectResolver.CreateQueryOptions(request, includeInactive);
+            var allEntries = new List<SceneGameObjectResolver.SceneGameObjectEntry>(SceneGameObjectResolver.GetEntriesSnapshot());
+            var componentCache = !string.IsNullOrEmpty(withComponent)
+                ? new Dictionary<int, List<string>>()
+                : null;
+
+            var scopeMatched = new List<SceneGameObjectResolver.SceneGameObjectEntry>();
+            var scopeExcluded = new List<SceneGameObjectResolver.SceneGameObjectEntry>();
+            foreach (var entry in allEntries)
+            {
+                if (SceneGameObjectResolver.IsEntryInScope(entry, scope))
+                {
+                    scopeMatched.Add(entry);
+                }
+                else
+                {
+                    scopeExcluded.Add(entry);
+                }
+            }
+
+            var afterRootOnly = FilterEntries(scopeMatched, entry => !rootOnly || entry.IsRoot);
+            var afterPrefabOnly = FilterEntries(afterRootOnly, entry => !prefabOnly || PrefabUtility.IsPartOfPrefabInstance(entry.GameObject));
+            var afterName = FilterEntries(afterPrefabOnly, entry => string.IsNullOrEmpty(nameContains) || entry.Name.IndexOf(nameContains, StringComparison.OrdinalIgnoreCase) >= 0);
+            var afterPath = FilterEntries(afterName, entry => MatchesPathFilters(entry, pathContains, pathEquals, parentPath, directChildrenOnly, depth));
+            var afterTag = FilterEntries(afterPath, entry => string.IsNullOrEmpty(tag) || string.Equals(entry.GameObject.tag, tag, StringComparison.OrdinalIgnoreCase));
+            var afterLayer = FilterEntries(afterTag, entry => string.IsNullOrEmpty(layer) || string.Equals(LayerMask.LayerToName(entry.GameObject.layer), layer, StringComparison.OrdinalIgnoreCase));
+            var afterGlobalId = FilterEntries(afterLayer, entry => string.IsNullOrEmpty(globalId) || string.Equals(entry.GlobalId, globalId, StringComparison.OrdinalIgnoreCase));
+            var finalMatches = FilterEntries(afterGlobalId, entry =>
+            {
+                if (string.IsNullOrEmpty(withComponent))
+                {
+                    return true;
+                }
+
+                var componentNames = GetComponentNames(entry.GameObject, componentCache);
+                return HasMatchingComponent(componentNames, withComponent);
+            });
+
+            var globalIdMatches = !string.IsNullOrEmpty(globalId)
+                ? SceneGameObjectResolver.FindEntriesByGlobalIdAll(globalId)
+                : Array.Empty<SceneGameObjectResolver.SceneGameObjectEntry>();
+            var pathEqualsMatches = !string.IsNullOrEmpty(pathEquals)
+                ? SceneGameObjectResolver.FindEntriesByPathAll(pathEquals)
+                : Array.Empty<SceneGameObjectResolver.SceneGameObjectEntry>();
+
+            var explanations = new List<string>();
+            if (!string.IsNullOrEmpty(globalId))
+            {
+                if (globalIdMatches.Length == 0)
+                {
+                    explanations.Add("globalId 不存在于当前 resolver 索引中。");
+                }
+                else if (CountScopedMatches(globalIdMatches, scope) == 0)
+                {
+                    explanations.Add($"globalId 存在，但被作用域过滤排除：{string.Join(", ", CollectScopeReasons(globalIdMatches, scope))}");
+                }
+                else if (finalMatches.Count == 0)
+                {
+                    explanations.Add("globalId 已命中作用域，但被额外查询过滤条件排除了。");
+                }
+            }
+
+            if (!string.IsNullOrEmpty(pathEquals))
+            {
+                if (pathEqualsMatches.Length == 0)
+                {
+                    explanations.Add("pathEquals 没有命中任何索引对象。");
+                }
+                else if (CountScopedMatches(pathEqualsMatches, scope) == 0)
+                {
+                    explanations.Add($"pathEquals 存在，但被作用域过滤排除：{string.Join(", ", CollectScopeReasons(pathEqualsMatches, scope))}");
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(scope.ScenePath) && scopeMatched.Count == 0)
+            {
+                explanations.Add("scenePath 过滤后没有剩余对象。");
+            }
+
+            if (finalMatches.Count == 0 && explanations.Count == 0)
+            {
+                explanations.Add("对象已进入当前作用域，但被 name/tag/layer/path/component/rootOnly/prefabOnly/depth 等后续过滤条件排除。");
+            }
+
+            return CommandResult.Success(request.id, new
+            {
+                action = "explain_query",
+                scope = new
+                {
+                    includeInactive = scope.IncludeInactive,
+                    includePrefabStage = scope.IncludePrefabStage,
+                    includeDontDestroyOnLoad = scope.IncludeDontDestroyOnLoad,
+                    scene = scope.SceneName,
+                    scenePath = scope.ScenePath
+                },
+                filters = new
+                {
+                    nameContains = nameContains,
+                    globalId = globalId,
+                    pathContains = pathContains,
+                    pathEquals = pathEquals,
+                    parentPath = parentPath,
+                    tag = tag,
+                    layer = layer,
+                    withComponent = withComponent,
+                    rootOnly = rootOnly,
+                    prefabOnly = prefabOnly,
+                    directChildrenOnly = directChildrenOnly,
+                    depth = depth
+                },
+                counts = new
+                {
+                    totalEntries = allEntries.Count,
+                    scopeMatched = scopeMatched.Count,
+                    afterRootOnly = afterRootOnly.Count,
+                    afterPrefabOnly = afterPrefabOnly.Count,
+                    afterName = afterName.Count,
+                    afterPath = afterPath.Count,
+                    afterTag = afterTag.Count,
+                    afterLayer = afterLayer.Count,
+                    afterGlobalId = afterGlobalId.Count,
+                    finalMatches = finalMatches.Count
+                },
+                references = new
+                {
+                    globalId = BuildReferenceDiagnostic(globalId, globalIdMatches, scope),
+                    pathEquals = BuildReferenceDiagnostic(pathEquals, pathEqualsMatches, scope)
+                },
+                explanations = explanations,
+                sampleMatches = BuildEntrySamples(finalMatches, 10),
+                scopeExcludedSamples = BuildScopedExclusionSamples(scopeExcluded, scope, 5)
+            });
+        }
+
+        private CommandResult ResolverDiagnostics(CommandRequest request)
+        {
+            var includeInactive = request.GetParam("includeInactive", true);
+            var scope = SceneGameObjectResolver.CreateQueryOptions(request, includeInactive);
+            return CommandResult.Success(request.id, new
+            {
+                action = "resolver_diagnostics",
+                diagnostics = SceneGameObjectResolver.GetDiagnostics(scope)
+            });
+        }
+
         private IEnumerable<SceneGameObjectResolver.SceneGameObjectEntry> EnumerateCandidateEntries(
             SceneGameObjectResolver.SceneQueryOptions scope,
             string globalId)
@@ -284,6 +449,149 @@ namespace AIBridge.Editor
             return entry == null
                 ? Array.Empty<SceneGameObjectResolver.SceneGameObjectEntry>()
                 : new[] { entry };
+        }
+
+        private List<SceneGameObjectResolver.SceneGameObjectEntry> FilterEntries(
+            IEnumerable<SceneGameObjectResolver.SceneGameObjectEntry> entries,
+            Func<SceneGameObjectResolver.SceneGameObjectEntry, bool> predicate)
+        {
+            var results = new List<SceneGameObjectResolver.SceneGameObjectEntry>();
+            foreach (var entry in entries)
+            {
+                if (entry != null && predicate(entry))
+                {
+                    results.Add(entry);
+                }
+            }
+
+            return results;
+        }
+
+        private int CountScopedMatches(
+            IEnumerable<SceneGameObjectResolver.SceneGameObjectEntry> entries,
+            SceneGameObjectResolver.SceneQueryOptions scope)
+        {
+            var count = 0;
+            foreach (var entry in entries)
+            {
+                if (SceneGameObjectResolver.IsEntryInScope(entry, scope))
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+
+        private string[] CollectScopeReasons(
+            IEnumerable<SceneGameObjectResolver.SceneGameObjectEntry> entries,
+            SceneGameObjectResolver.SceneQueryOptions scope)
+        {
+            var reasons = new List<string>();
+            foreach (var entry in entries)
+            {
+                var entryReasons = SceneGameObjectResolver.GetScopeExclusionReasons(entry, scope);
+                foreach (var reason in entryReasons)
+                {
+                    if (!reasons.Contains(reason))
+                    {
+                        reasons.Add(reason);
+                    }
+                }
+            }
+
+            return reasons.ToArray();
+        }
+
+        private object BuildReferenceDiagnostic(
+            string requested,
+            SceneGameObjectResolver.SceneGameObjectEntry[] matches,
+            SceneGameObjectResolver.SceneQueryOptions scope)
+        {
+            if (string.IsNullOrWhiteSpace(requested))
+            {
+                return null;
+            }
+
+            var scopedMatches = new List<SceneGameObjectResolver.SceneGameObjectEntry>();
+            foreach (var match in matches)
+            {
+                if (SceneGameObjectResolver.IsEntryInScope(match, scope))
+                {
+                    scopedMatches.Add(match);
+                }
+            }
+
+            return new
+            {
+                requested = requested,
+                exists = matches.Length > 0,
+                totalMatches = matches.Length,
+                scopedMatches = scopedMatches.Count,
+                scopeExclusionReasons = CollectScopeReasons(matches, scope),
+                sampleMatches = BuildEntrySamples(matches, 5)
+            };
+        }
+
+        private object[] BuildEntrySamples(
+            IEnumerable<SceneGameObjectResolver.SceneGameObjectEntry> entries,
+            int limit)
+        {
+            var samples = new List<object>();
+            foreach (var entry in entries)
+            {
+                if (entry == null)
+                {
+                    continue;
+                }
+
+                samples.Add(new
+                {
+                    name = entry.Name,
+                    path = entry.Path,
+                    globalId = entry.GlobalId,
+                    scenePath = entry.ScenePath,
+                    scopeKind = SceneGameObjectResolver.GetScopeKind(entry),
+                    activeInHierarchy = entry.GameObject != null && entry.GameObject.activeInHierarchy
+                });
+
+                if (samples.Count >= limit)
+                {
+                    break;
+                }
+            }
+
+            return samples.ToArray();
+        }
+
+        private object[] BuildScopedExclusionSamples(
+            IEnumerable<SceneGameObjectResolver.SceneGameObjectEntry> entries,
+            SceneGameObjectResolver.SceneQueryOptions scope,
+            int limit)
+        {
+            var samples = new List<object>();
+            foreach (var entry in entries)
+            {
+                if (entry == null)
+                {
+                    continue;
+                }
+
+                samples.Add(new
+                {
+                    path = entry.Path,
+                    globalId = entry.GlobalId,
+                    scopeKind = SceneGameObjectResolver.GetScopeKind(entry),
+                    reasons = SceneGameObjectResolver.GetScopeExclusionReasons(entry, scope)
+                });
+
+                if (samples.Count >= limit)
+                {
+                    break;
+                }
+            }
+
+            return samples.ToArray();
         }
 
         private CommandResult SetActive(CommandRequest request)

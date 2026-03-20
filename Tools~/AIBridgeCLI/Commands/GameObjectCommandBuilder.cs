@@ -3,16 +3,16 @@ using System.Collections.Generic;
 namespace AIBridgeCLI.Commands
 {
     /// <summary>
-    /// GameObject command builder: create, destroy, find, query, set_active, rename, duplicate, get_info
+    /// GameObject command builder: create, destroy, find, query, explain_query, resolver_diagnostics, set_active, rename, duplicate, get_info
     /// </summary>
     public class GameObjectCommandBuilder : BaseCommandBuilder
     {
         public override string Type => "gameobject";
-        public override string Description => "GameObject operations (create, destroy, find, etc.)";
+        public override string Description => "GameObject operations (create, destroy, query, diagnostics, etc.)";
 
         public override string[] Actions => new[]
         {
-            "create", "destroy", "find", "query", "set_active", "rename", "duplicate", "get_info"
+            "create", "destroy", "find", "query", "explain_query", "resolver_diagnostics", "set_active", "rename", "duplicate", "get_info"
         };
 
         protected override Dictionary<string, List<ParameterInfo>> ActionParameters => new Dictionary<string, List<ParameterInfo>>
@@ -72,6 +72,34 @@ namespace AIBridgeCLI.Commands
                 new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
                 new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false"),
                 new ParameterInfo("limit", "Maximum number of results", false, "100")
+            },
+            ["explain_query"] = new List<ParameterInfo>
+            {
+                new ParameterInfo("nameContains", "Filter by partial object name", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("pathContains", "Filter by partial hierarchy path", false),
+                new ParameterInfo("pathEquals", "Filter by exact hierarchy path", false),
+                new ParameterInfo("parentPath", "Filter by exact parent hierarchy path", false),
+                new ParameterInfo("tag", "Filter by tag", false),
+                new ParameterInfo("layer", "Filter by layer name", false),
+                new ParameterInfo("withComponent", "Filter by component type name", false),
+                new ParameterInfo("includeInactive", "Include inactive objects", false, "true"),
+                new ParameterInfo("rootOnly", "Only return root objects", false, "false"),
+                new ParameterInfo("prefabOnly", "Only return prefab instances", false, "false"),
+                new ParameterInfo("directChildrenOnly", "When used with path filters, only return immediate children of that path", false, "false"),
+                new ParameterInfo("depth", "Maximum absolute hierarchy depth (root = 0)", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false")
+            },
+            ["resolver_diagnostics"] = new List<ParameterInfo>
+            {
+                new ParameterInfo("includeInactive", "Include inactive objects in scoped diagnostics", false, "true"),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false")
             },
             ["set_active"] = new List<ParameterInfo>
             {

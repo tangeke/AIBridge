@@ -51,7 +51,12 @@ namespace AIBridgeCLI.Commands
                 new ParameterInfo("componentName", "Name of the component", false),
                 new ParameterInfo("componentIndex", "Index of the component", false),
                 new ParameterInfo("propertyName", "Name of the property to set", true),
-                new ParameterInfo("value", "Value to set", true)
+                new ParameterInfo("value", "Literal value to set for non-object-reference properties", false),
+                new ParameterInfo("valueGlobalId", "GlobalObjectId to assign to an ObjectReference property", false),
+                new ParameterInfo("valueAssetPath", "Asset path to assign to an ObjectReference property", false),
+                new ParameterInfo("valueComponentName", "When assigning from a GameObject/prefab, pick a component by type/name", false),
+                new ParameterInfo("valueComponentIndex", "When assigning from a GameObject/prefab, pick a component by component index", false),
+                new ParameterInfo("clearReference", "Clear an ObjectReference property to null", false, "false")
             },
             ["add_component"] = new List<ParameterInfo>
             {

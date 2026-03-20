@@ -98,27 +98,7 @@ namespace AIBridge.Editor
             var componentName = request.GetParam<string>("componentName", null);
             var componentIndex = request.GetParam("componentIndex", -1);
 
-            Component component = null;
-
-            if (componentIndex >= 0)
-            {
-                var components = go.GetComponents<Component>();
-                if (componentIndex < components.Length)
-                {
-                    component = components[componentIndex];
-                }
-            }
-            else if (!string.IsNullOrEmpty(componentName))
-            {
-                foreach (var comp in go.GetComponents<Component>())
-                {
-                    if (comp != null && (comp.GetType().Name == componentName || comp.GetType().FullName == componentName))
-                    {
-                        component = comp;
-                        break;
-                    }
-                }
-            }
+            var component = ResolveTargetComponent(go, componentName, componentIndex);
 
             if (component == null)
             {
@@ -127,6 +107,7 @@ namespace AIBridge.Editor
 
             var properties = new List<PropertyInfo>();
             var so = new SerializedObject(component);
+            so.UpdateIfRequiredOrScript();
             var iterator = so.GetIterator();
             var enterChildren = true;
 
@@ -173,34 +154,13 @@ namespace AIBridge.Editor
             var componentName = request.GetParam<string>("componentName", null);
             var componentIndex = request.GetParam("componentIndex", -1);
             var propertyName = request.GetParam<string>("propertyName");
-            var value = request.GetParam<object>("value", null);
 
             if (string.IsNullOrEmpty(propertyName))
             {
                 return CommandResult.Failure(request.id, "Missing 'propertyName' parameter");
             }
 
-            Component component = null;
-
-            if (componentIndex >= 0)
-            {
-                var components = go.GetComponents<Component>();
-                if (componentIndex < components.Length)
-                {
-                    component = components[componentIndex];
-                }
-            }
-            else if (!string.IsNullOrEmpty(componentName))
-            {
-                foreach (var comp in go.GetComponents<Component>())
-                {
-                    if (comp != null && (comp.GetType().Name == componentName || comp.GetType().FullName == componentName))
-                    {
-                        component = comp;
-                        break;
-                    }
-                }
-            }
+            var component = ResolveTargetComponent(go, componentName, componentIndex);
 
             if (component == null)
             {
@@ -208,6 +168,7 @@ namespace AIBridge.Editor
             }
 
             var so = new SerializedObject(component);
+            so.UpdateIfRequiredOrScript();
             var prop = so.FindProperty(propertyName);
 
             if (prop == null)
@@ -215,22 +176,48 @@ namespace AIBridge.Editor
                 return CommandResult.Failure(request.id, $"Property not found: {propertyName}");
             }
 
-            UnityEditor.Undo.RecordObject(component, $"Set Property {propertyName}");
+            Undo.RecordObject(component, $"Set Property {propertyName}");
 
-            var success = SetPropertyValue(prop, value);
+            var success = false;
+            string error = null;
+
+            if (prop.propertyType == SerializedPropertyType.ObjectReference)
+            {
+                success = TrySetObjectReferenceProperty(request, component, prop, out error);
+            }
+            else
+            {
+                var value = request.GetParam<object>("value", null);
+                if (value == null)
+                {
+                    return CommandResult.Failure(request.id, "Missing 'value' parameter");
+                }
+
+                success = SetPropertyValue(prop, value);
+            }
+
             if (!success)
             {
-                return CommandResult.Failure(request.id, $"Failed to set property value for type: {prop.propertyType}");
+                return CommandResult.Failure(request.id, error ?? $"Failed to set property value for type: {prop.propertyType}");
             }
 
             so.ApplyModifiedProperties();
+            EditorUtility.SetDirty(component);
+            if (PrefabUtility.IsPartOfPrefabInstance(component))
+            {
+                PrefabUtility.RecordPrefabInstancePropertyModifications(component);
+            }
 
             return CommandResult.Success(request.id, new
             {
                 gameObjectName = go.name,
                 componentName = component.GetType().Name,
                 propertyName = propertyName,
-                newValue = GetPropertyValue(prop)
+                propertyType = prop.propertyType.ToString(),
+                newValue = GetPropertyValue(prop),
+                resolvedReference = prop.propertyType == SerializedPropertyType.ObjectReference
+                    ? DescribeObjectReference(prop.objectReferenceValue)
+                    : null
             });
         }
 
@@ -359,41 +346,91 @@ namespace AIBridge.Editor
             return SceneGameObjectResolver.FindByRequest(request) ?? Selection.activeGameObject;
         }
 
+        private Component ResolveTargetComponent(GameObject go, string componentName, int componentIndex)
+        {
+            if (go == null)
+            {
+                return null;
+            }
+
+            if (componentIndex >= 0)
+            {
+                var components = go.GetComponents<Component>();
+                return componentIndex < components.Length ? components[componentIndex] : null;
+            }
+
+            if (string.IsNullOrEmpty(componentName))
+            {
+                return null;
+            }
+
+            foreach (var comp in go.GetComponents<Component>())
+            {
+                if (comp != null &&
+                    (string.Equals(comp.GetType().Name, componentName, StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(comp.GetType().FullName, componentName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return comp;
+                }
+            }
+
+            return null;
+        }
+
         private object GetPropertyValue(SerializedProperty prop)
         {
-            switch (prop.propertyType)
+            try
             {
-                case SerializedPropertyType.Integer:
-                    return prop.intValue;
-                case SerializedPropertyType.Boolean:
-                    return prop.boolValue;
-                case SerializedPropertyType.Float:
-                    return prop.floatValue;
-                case SerializedPropertyType.String:
-                    return prop.stringValue;
-                case SerializedPropertyType.Color:
-                    return $"({prop.colorValue.r}, {prop.colorValue.g}, {prop.colorValue.b}, {prop.colorValue.a})";
-                case SerializedPropertyType.ObjectReference:
-                    return prop.objectReferenceValue?.name;
-                case SerializedPropertyType.Enum:
-                    return prop.enumNames[prop.enumValueIndex];
-                case SerializedPropertyType.Vector2:
-                    return $"({prop.vector2Value.x}, {prop.vector2Value.y})";
-                case SerializedPropertyType.Vector3:
-                    return $"({prop.vector3Value.x}, {prop.vector3Value.y}, {prop.vector3Value.z})";
-                case SerializedPropertyType.Vector4:
-                    return $"({prop.vector4Value.x}, {prop.vector4Value.y}, {prop.vector4Value.z}, {prop.vector4Value.w})";
-                case SerializedPropertyType.Rect:
-                    return $"({prop.rectValue.x}, {prop.rectValue.y}, {prop.rectValue.width}, {prop.rectValue.height})";
-                case SerializedPropertyType.ArraySize:
-                    return prop.intValue;
-                case SerializedPropertyType.Bounds:
-                    return $"Center: {prop.boundsValue.center}, Size: {prop.boundsValue.size}";
-                case SerializedPropertyType.Quaternion:
-                    return $"({prop.quaternionValue.x}, {prop.quaternionValue.y}, {prop.quaternionValue.z}, {prop.quaternionValue.w})";
-                default:
-                    return prop.propertyType.ToString();
+                switch (prop.propertyType)
+                {
+                    case SerializedPropertyType.Integer:
+                        return prop.intValue;
+                    case SerializedPropertyType.Boolean:
+                        return prop.boolValue;
+                    case SerializedPropertyType.Float:
+                        return prop.floatValue;
+                    case SerializedPropertyType.String:
+                        return prop.stringValue;
+                    case SerializedPropertyType.Color:
+                        return $"({prop.colorValue.r}, {prop.colorValue.g}, {prop.colorValue.b}, {prop.colorValue.a})";
+                    case SerializedPropertyType.ObjectReference:
+                        return prop.objectReferenceValue?.name;
+                    case SerializedPropertyType.Enum:
+                        return GetEnumPropertyValue(prop);
+                    case SerializedPropertyType.Vector2:
+                        return $"({prop.vector2Value.x}, {prop.vector2Value.y})";
+                    case SerializedPropertyType.Vector3:
+                        return $"({prop.vector3Value.x}, {prop.vector3Value.y}, {prop.vector3Value.z})";
+                    case SerializedPropertyType.Vector4:
+                        return $"({prop.vector4Value.x}, {prop.vector4Value.y}, {prop.vector4Value.z}, {prop.vector4Value.w})";
+                    case SerializedPropertyType.Rect:
+                        return $"({prop.rectValue.x}, {prop.rectValue.y}, {prop.rectValue.width}, {prop.rectValue.height})";
+                    case SerializedPropertyType.ArraySize:
+                        return prop.intValue;
+                    case SerializedPropertyType.Bounds:
+                        return $"Center: {prop.boundsValue.center}, Size: {prop.boundsValue.size}";
+                    case SerializedPropertyType.Quaternion:
+                        return $"({prop.quaternionValue.x}, {prop.quaternionValue.y}, {prop.quaternionValue.z}, {prop.quaternionValue.w})";
+                    default:
+                        return prop.propertyType.ToString();
+                }
             }
+            catch (Exception ex)
+            {
+                return $"<unavailable: {ex.GetType().Name}: {ex.Message}>";
+            }
+        }
+
+        private object GetEnumPropertyValue(SerializedProperty prop)
+        {
+            var displayNames = prop.enumDisplayNames ?? prop.enumNames;
+            var index = prop.enumValueIndex;
+            if (displayNames != null && index >= 0 && index < displayNames.Length)
+            {
+                return displayNames[index];
+            }
+
+            return $"{prop.intValue} (enum_raw)";
         }
 
         private bool SetPropertyValue(SerializedProperty prop, object value)
@@ -446,6 +483,484 @@ namespace AIBridge.Editor
             catch
             {
                 return false;
+            }
+        }
+
+        private bool TrySetObjectReferenceProperty(
+            CommandRequest request,
+            Component component,
+            SerializedProperty prop,
+            out string error)
+        {
+            error = null;
+
+            var clearReference = request.GetParam("clearReference", false);
+            var valueGlobalId = request.GetParam<string>("valueGlobalId", null);
+            var valueAssetPath = request.GetParam<string>("valueAssetPath", null);
+            var valueComponentName = request.GetParam<string>("valueComponentName", null);
+            var valueComponentIndex = request.HasParam("valueComponentIndex")
+                ? request.GetParam("valueComponentIndex", -1)
+                : -1;
+
+            if (!clearReference && string.IsNullOrWhiteSpace(valueGlobalId) && string.IsNullOrWhiteSpace(valueAssetPath))
+            {
+                var rawValue = request.GetParam<object>("value", null);
+                if (rawValue is string rawString && !string.IsNullOrWhiteSpace(rawString))
+                {
+                    if (rawString.StartsWith("GlobalObjectId_", StringComparison.OrdinalIgnoreCase))
+                    {
+                        valueGlobalId = rawString;
+                    }
+                    else if (rawString.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase))
+                    {
+                        valueAssetPath = rawString;
+                    }
+                }
+            }
+
+            if (clearReference)
+            {
+                prop.objectReferenceValue = null;
+                return true;
+            }
+
+            var expectedType = GetExpectedObjectReferenceType(component.GetType(), prop.propertyPath);
+            UnityEngine.Object sourceObject = null;
+
+            if (!string.IsNullOrWhiteSpace(valueGlobalId))
+            {
+                if (!TryResolveReferenceByGlobalId(valueGlobalId, out sourceObject, out error))
+                {
+                    return false;
+                }
+            }
+            else if (!string.IsNullOrWhiteSpace(valueAssetPath))
+            {
+                if (!TryResolveReferenceByAssetPath(valueAssetPath, expectedType, out sourceObject, out error))
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                error = "ObjectReference properties require one of: 'clearReference', 'valueGlobalId', or 'valueAssetPath'";
+                return false;
+            }
+
+            if (!TryAdaptResolvedReference(sourceObject, expectedType, valueComponentName, valueComponentIndex, out var resolvedReference, out error))
+            {
+                return false;
+            }
+
+            prop.objectReferenceValue = resolvedReference;
+            return true;
+        }
+
+        private bool TryResolveReferenceByGlobalId(string globalId, out UnityEngine.Object resolvedObject, out string error)
+        {
+            resolvedObject = null;
+            error = null;
+
+            if (string.IsNullOrWhiteSpace(globalId))
+            {
+                error = "Missing 'valueGlobalId'";
+                return false;
+            }
+
+            try
+            {
+                if (GlobalObjectId.TryParse(globalId, out var parsed))
+                {
+                    resolvedObject = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(parsed);
+                }
+            }
+            catch
+            {
+                // Fall through to resolver lookup.
+            }
+
+            if (resolvedObject == null)
+            {
+                resolvedObject = SceneGameObjectResolver.FindByReference(
+                    globalId: globalId,
+                    options: new SceneGameObjectResolver.SceneQueryOptions
+                    {
+                        IncludeInactive = true,
+                        IncludePrefabStage = true,
+                        IncludeDontDestroyOnLoad = true
+                    });
+            }
+
+            if (resolvedObject == null)
+            {
+                error = $"Unable to resolve object from globalId: {globalId}";
+                return false;
+            }
+
+            return true;
+        }
+
+        private bool TryResolveReferenceByAssetPath(
+            string assetPath,
+            Type expectedType,
+            out UnityEngine.Object resolvedObject,
+            out string error)
+        {
+            resolvedObject = null;
+            error = null;
+
+            if (string.IsNullOrWhiteSpace(assetPath))
+            {
+                error = "Missing 'valueAssetPath'";
+                return false;
+            }
+
+            if (expectedType != null &&
+                expectedType != typeof(UnityEngine.Object) &&
+                !typeof(Component).IsAssignableFrom(expectedType))
+            {
+                resolvedObject = AssetDatabase.LoadAssetAtPath(assetPath, expectedType);
+            }
+
+            if (resolvedObject == null)
+            {
+                var allAssets = AssetDatabase.LoadAllAssetsAtPath(assetPath);
+                if (expectedType != null && expectedType != typeof(UnityEngine.Object))
+                {
+                    foreach (var asset in allAssets)
+                    {
+                        if (asset != null && expectedType.IsInstanceOfType(asset))
+                        {
+                            resolvedObject = asset;
+                            break;
+                        }
+                    }
+                }
+
+                if (resolvedObject == null && allAssets.Length > 0)
+                {
+                    resolvedObject = allAssets[0];
+                }
+            }
+
+            if (resolvedObject == null)
+            {
+                resolvedObject = AssetDatabase.LoadMainAssetAtPath(assetPath);
+            }
+
+            if (resolvedObject == null)
+            {
+                error = $"Unable to load asset from path: {assetPath}";
+                return false;
+            }
+
+            return true;
+        }
+
+        private bool TryAdaptResolvedReference(
+            UnityEngine.Object sourceObject,
+            Type expectedType,
+            string valueComponentName,
+            int valueComponentIndex,
+            out UnityEngine.Object resolvedReference,
+            out string error)
+        {
+            resolvedReference = null;
+            error = null;
+
+            if (sourceObject == null)
+            {
+                return true;
+            }
+
+            if (!string.IsNullOrWhiteSpace(valueComponentName) || valueComponentIndex >= 0)
+            {
+                var selectedGameObject = sourceObject as GameObject ?? (sourceObject as Component)?.gameObject;
+                if (selectedGameObject == null)
+                {
+                    error = "Component selection requires the resolved reference to be a GameObject or Component";
+                    return false;
+                }
+
+                if (!TryResolveComponentReference(selectedGameObject, expectedType, valueComponentName, valueComponentIndex, out var explicitComponent, out error))
+                {
+                    return false;
+                }
+
+                resolvedReference = explicitComponent;
+                return true;
+            }
+
+            if (expectedType == null || expectedType == typeof(UnityEngine.Object))
+            {
+                resolvedReference = sourceObject;
+                return true;
+            }
+
+            if (expectedType.IsInstanceOfType(sourceObject))
+            {
+                resolvedReference = sourceObject;
+                return true;
+            }
+
+            if (typeof(GameObject).IsAssignableFrom(expectedType))
+            {
+                if (sourceObject is GameObject sourceGameObject)
+                {
+                    resolvedReference = sourceGameObject;
+                    return true;
+                }
+
+                if (sourceObject is Component sourceComponent)
+                {
+                    resolvedReference = sourceComponent.gameObject;
+                    return true;
+                }
+            }
+
+            if (typeof(Component).IsAssignableFrom(expectedType))
+            {
+                var componentGameObject = sourceObject as GameObject ?? (sourceObject as Component)?.gameObject;
+                if (componentGameObject == null)
+                {
+                    error = $"Resolved object '{sourceObject.name}' is not compatible with expected component type '{expectedType.Name}'";
+                    return false;
+                }
+
+                if (!TryResolveComponentReference(componentGameObject, expectedType, null, -1, out var resolvedComponent, out error))
+                {
+                    return false;
+                }
+
+                resolvedReference = resolvedComponent;
+                return true;
+            }
+
+            error = $"Resolved object '{sourceObject.name}' ({sourceObject.GetType().Name}) is not assignable to property type '{expectedType.Name}'";
+            return false;
+        }
+
+        private bool TryResolveComponentReference(
+            GameObject gameObject,
+            Type expectedType,
+            string componentName,
+            int componentIndex,
+            out Component component,
+            out string error)
+        {
+            component = null;
+            error = null;
+
+            if (gameObject == null)
+            {
+                error = "GameObject is required to resolve a component reference";
+                return false;
+            }
+
+            var components = gameObject.GetComponents<Component>();
+            if (componentIndex >= 0)
+            {
+                if (componentIndex >= components.Length)
+                {
+                    error = $"Component index {componentIndex} is out of range on '{gameObject.name}'";
+                    return false;
+                }
+
+                component = components[componentIndex];
+                if (component == null)
+                {
+                    error = $"Component at index {componentIndex} on '{gameObject.name}' is missing";
+                    return false;
+                }
+
+                if (expectedType != null && expectedType != typeof(Component) && !expectedType.IsInstanceOfType(component))
+                {
+                    error = $"Component at index {componentIndex} on '{gameObject.name}' is '{component.GetType().Name}', expected '{expectedType.Name}'";
+                    return false;
+                }
+
+                return true;
+            }
+
+            if (!string.IsNullOrWhiteSpace(componentName))
+            {
+                foreach (var candidate in components)
+                {
+                    if (candidate == null)
+                    {
+                        continue;
+                    }
+
+                    if (!string.Equals(candidate.GetType().Name, componentName, StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(candidate.GetType().FullName, componentName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (expectedType != null && expectedType != typeof(Component) && !expectedType.IsInstanceOfType(candidate))
+                    {
+                        continue;
+                    }
+
+                    component = candidate;
+                    return true;
+                }
+
+                error = $"Component '{componentName}' was not found on '{gameObject.name}'";
+                return false;
+            }
+
+            if (expectedType != null && expectedType != typeof(Component))
+            {
+                component = gameObject.GetComponent(expectedType);
+                if (component != null)
+                {
+                    return true;
+                }
+
+                error = $"GameObject '{gameObject.name}' does not have a component assignable to '{expectedType.Name}'";
+                return false;
+            }
+
+            error = $"GameObject '{gameObject.name}' resolved successfully, but a specific component is required. Provide 'valueComponentName' or 'valueComponentIndex'.";
+            return false;
+        }
+
+        private Type GetExpectedObjectReferenceType(Type componentType, string propertyPath)
+        {
+            var fieldType = ResolveSerializedPropertyType(componentType, propertyPath);
+            return fieldType != null && typeof(UnityEngine.Object).IsAssignableFrom(fieldType)
+                ? fieldType
+                : null;
+        }
+
+        private Type ResolveSerializedPropertyType(Type targetType, string propertyPath)
+        {
+            if (targetType == null || string.IsNullOrWhiteSpace(propertyPath))
+            {
+                return null;
+            }
+
+            var currentType = targetType;
+            var pathParts = propertyPath.Split('.');
+            for (var i = 0; i < pathParts.Length; i++)
+            {
+                var part = pathParts[i];
+                if (part == "Array" && i + 1 < pathParts.Length && IsArrayDataPath(pathParts[i + 1]))
+                {
+                    currentType = GetCollectionElementType(currentType);
+                    if (currentType == null)
+                    {
+                        return null;
+                    }
+
+                    i++;
+                    continue;
+                }
+
+                if (IsArrayDataPath(part))
+                {
+                    currentType = GetCollectionElementType(currentType);
+                    if (currentType == null)
+                    {
+                        return null;
+                    }
+
+                    continue;
+                }
+
+                var field = GetFieldInTypeHierarchy(currentType, part);
+                if (field == null)
+                {
+                    return null;
+                }
+
+                currentType = field.FieldType;
+            }
+
+            return currentType;
+        }
+
+        private bool IsArrayDataPath(string pathPart)
+        {
+            return !string.IsNullOrEmpty(pathPart) &&
+                   pathPart.StartsWith("data[", StringComparison.Ordinal) &&
+                   pathPart.EndsWith("]", StringComparison.Ordinal);
+        }
+
+        private FieldInfo GetFieldInTypeHierarchy(Type type, string fieldName)
+        {
+            while (type != null)
+            {
+                var field = type.GetField(fieldName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (field != null)
+                {
+                    return field;
+                }
+
+                type = type.BaseType;
+            }
+
+            return null;
+        }
+
+        private Type GetCollectionElementType(Type type)
+        {
+            if (type == null)
+            {
+                return null;
+            }
+
+            if (type.IsArray)
+            {
+                return type.GetElementType();
+            }
+
+            if (type.IsGenericType)
+            {
+                var genericArgs = type.GetGenericArguments();
+                if (genericArgs.Length == 1)
+                {
+                    return genericArgs[0];
+                }
+            }
+
+            return null;
+        }
+
+        private object DescribeObjectReference(UnityEngine.Object reference)
+        {
+            if (reference == null)
+            {
+                return null;
+            }
+
+            var referencedGameObject = reference as GameObject ?? (reference as Component)?.gameObject;
+            return new
+            {
+                name = reference.name,
+                typeName = reference.GetType().Name,
+                assetPath = AssetDatabase.GetAssetPath(reference),
+                instanceId = reference.GetInstanceID(),
+                globalId = GetGlobalObjectId(reference),
+                hierarchyPath = referencedGameObject != null ? SceneGameObjectResolver.GetHierarchyPath(referencedGameObject) : null
+            };
+        }
+
+        private string GetGlobalObjectId(UnityEngine.Object obj)
+        {
+            if (obj == null)
+            {
+                return null;
+            }
+
+            try
+            {
+                return GlobalObjectId.GetGlobalObjectIdSlow(obj).ToString();
+            }
+            catch
+            {
+                return null;
             }
         }
 

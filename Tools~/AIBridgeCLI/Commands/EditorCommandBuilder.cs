@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace AIBridgeCLI.Commands
 {
     /// <summary>
-    /// Editor command builder: log, undo, redo, compile, refresh, play, stop, pause, get_state, diagnostics
+    /// Editor command builder: log, undo, redo, compile, refresh, play, stop, pause, get_state, wait, get_context, diagnostics
     /// </summary>
     public class EditorCommandBuilder : BaseCommandBuilder
     {
@@ -12,7 +12,7 @@ namespace AIBridgeCLI.Commands
 
         public override string[] Actions => new[]
         {
-            "log", "undo", "redo", "compile", "refresh", "play", "stop", "pause", "get_state", "diagnostics"
+            "log", "undo", "redo", "compile", "refresh", "play", "stop", "pause", "get_state", "wait", "get_context", "diagnostics"
         };
 
         protected override Dictionary<string, List<ParameterInfo>> ActionParameters => new Dictionary<string, List<ParameterInfo>>
@@ -43,6 +43,15 @@ namespace AIBridgeCLI.Commands
                 new ParameterInfo("pause", "Set pause state directly", false)
             },
             ["get_state"] = new List<ParameterInfo>(),
+            ["wait"] = new List<ParameterInfo>
+            {
+                new ParameterInfo("playmode", "Wait until EditorApplication.isPlaying matches this boolean", false),
+                new ParameterInfo("compile", "Wait until EditorApplication.isCompiling matches this boolean", false),
+                new ParameterInfo("domainReload", "Wait until (isCompiling || isUpdating) matches this boolean", false),
+                new ParameterInfo("timeoutMs", "Internal wait timeout in milliseconds", false, "60000"),
+                new ParameterInfo("pollMs", "Minimum polling interval in milliseconds", false, "100")
+            },
+            ["get_context"] = new List<ParameterInfo>(),
             ["diagnostics"] = new List<ParameterInfo>()
         };
     }

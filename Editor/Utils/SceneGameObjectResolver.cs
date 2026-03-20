@@ -251,6 +251,274 @@ namespace AIBridge.Editor
             return entry;
         }
 
+        internal static SceneGameObjectEntry[] GetEntriesSnapshot()
+        {
+            EnsureCache();
+
+            var snapshot = new List<SceneGameObjectEntry>(Entries.Count);
+            for (var i = 0; i < Entries.Count; i++)
+            {
+                var entry = Entries[i];
+                if (entry.GameObject == null)
+                {
+                    MarkDirty();
+                    EnsureCache();
+                    return GetEntriesSnapshot();
+                }
+
+                snapshot.Add(entry);
+            }
+
+            return snapshot.ToArray();
+        }
+
+        internal static SceneGameObjectEntry[] FindEntriesByPathAll(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return Array.Empty<SceneGameObjectEntry>();
+            }
+
+            EnsureCache();
+            if (!EntriesByPath.TryGetValue(NormalizePath(path), out var matches))
+            {
+                return Array.Empty<SceneGameObjectEntry>();
+            }
+
+            var results = new List<SceneGameObjectEntry>(matches.Count);
+            foreach (var entry in matches)
+            {
+                if (entry.GameObject == null)
+                {
+                    MarkDirty();
+                    EnsureCache();
+                    return FindEntriesByPathAll(path);
+                }
+
+                results.Add(entry);
+            }
+
+            return results.ToArray();
+        }
+
+        internal static SceneGameObjectEntry[] FindEntriesByGlobalIdAll(string globalId)
+        {
+            if (string.IsNullOrWhiteSpace(globalId))
+            {
+                return Array.Empty<SceneGameObjectEntry>();
+            }
+
+            EnsureCache();
+            if (!EntriesByGlobalId.TryGetValue(globalId, out var matches))
+            {
+                return Array.Empty<SceneGameObjectEntry>();
+            }
+
+            var results = new List<SceneGameObjectEntry>(matches.Count);
+            foreach (var entry in matches)
+            {
+                if (entry.GameObject == null)
+                {
+                    MarkDirty();
+                    EnsureCache();
+                    return FindEntriesByGlobalIdAll(globalId);
+                }
+
+                results.Add(entry);
+            }
+
+            return results.ToArray();
+        }
+
+        internal static bool IsEntryInScope(SceneGameObjectEntry entry, SceneQueryOptions options)
+        {
+            options ??= new SceneQueryOptions();
+            return DoesEntryMatchScope(entry, options);
+        }
+
+        internal static string[] GetScopeExclusionReasons(SceneGameObjectEntry entry, SceneQueryOptions options)
+        {
+            var reasons = new List<string>();
+            options ??= new SceneQueryOptions();
+
+            if (entry == null)
+            {
+                reasons.Add("entry_missing");
+                return reasons.ToArray();
+            }
+
+            if (entry.GameObject == null)
+            {
+                reasons.Add("gameObject_missing");
+                return reasons.ToArray();
+            }
+
+            if (!options.IncludeInactive && !entry.GameObject.activeInHierarchy)
+            {
+                reasons.Add("includeInactive=false");
+            }
+
+            if (!options.IncludePrefabStage && entry.IsPrefabStageObject)
+            {
+                reasons.Add("includePrefabStage=false");
+            }
+
+            if (!options.IncludeDontDestroyOnLoad && entry.IsDontDestroyOnLoadObject)
+            {
+                reasons.Add("includeDontDestroyOnLoad=false");
+            }
+
+            if (!string.IsNullOrWhiteSpace(options.SceneName) &&
+                !string.Equals(entry.SceneName, options.SceneName, StringComparison.OrdinalIgnoreCase))
+            {
+                reasons.Add($"scene={options.SceneName}");
+            }
+
+            if (!string.IsNullOrWhiteSpace(options.ScenePath) &&
+                !string.Equals(NormalizePath(entry.ScenePath), NormalizePath(options.ScenePath), StringComparison.OrdinalIgnoreCase))
+            {
+                reasons.Add($"scenePath={NormalizePath(options.ScenePath)}");
+            }
+
+            return reasons.ToArray();
+        }
+
+        internal static string GetScopeKind(SceneGameObjectEntry entry)
+        {
+            if (entry == null)
+            {
+                return "unknown";
+            }
+
+            if (entry.IsPrefabStageObject)
+            {
+                return "prefabStage";
+            }
+
+            if (entry.IsDontDestroyOnLoadObject)
+            {
+                return "ddol";
+            }
+
+            return "scene";
+        }
+
+        internal static object GetDiagnostics(SceneQueryOptions options = null)
+        {
+            var snapshot = GetEntriesSnapshot();
+            options ??= new SceneQueryOptions();
+
+            var scopedCount = 0;
+            var sceneCount = 0;
+            var prefabStageCount = 0;
+            var ddolCount = 0;
+            var scopedSceneCount = 0;
+            var scopedPrefabStageCount = 0;
+            var scopedDdolCount = 0;
+
+            foreach (var entry in snapshot)
+            {
+                var kind = GetScopeKind(entry);
+                switch (kind)
+                {
+                    case "prefabStage":
+                        prefabStageCount++;
+                        break;
+                    case "ddol":
+                        ddolCount++;
+                        break;
+                    default:
+                        sceneCount++;
+                        break;
+                }
+
+                if (!IsEntryInScope(entry, options))
+                {
+                    continue;
+                }
+
+                scopedCount++;
+                switch (kind)
+                {
+                    case "prefabStage":
+                        scopedPrefabStageCount++;
+                        break;
+                    case "ddol":
+                        scopedDdolCount++;
+                        break;
+                    default:
+                        scopedSceneCount++;
+                        break;
+                }
+            }
+
+            var loadedScenes = new List<object>();
+            for (var i = 0; i < SceneManager.sceneCount; i++)
+            {
+                var scene = SceneManager.GetSceneAt(i);
+                if (!scene.IsValid())
+                {
+                    continue;
+                }
+
+                loadedScenes.Add(new
+                {
+                    name = scene.name,
+                    path = scene.path,
+                    handle = scene.handle,
+                    isLoaded = scene.isLoaded,
+                    isDirty = scene.isDirty,
+                    rootCount = scene.rootCount
+                });
+            }
+
+            var prefabStage = GetCurrentPrefabStageSafe();
+            return new
+            {
+                cache = new
+                {
+                    totalEntries = snapshot.Length,
+                    pathIndexCount = EntriesByPath.Count,
+                    globalIdIndexCount = EntriesByGlobalId.Count,
+                    instanceIdIndexCount = EntriesByInstanceId.Count,
+                    isDirty = _isDirty,
+                    cachedSceneCount = _cachedSceneCount
+                },
+                counts = new
+                {
+                    scene = sceneCount,
+                    prefabStage = prefabStageCount,
+                    ddol = ddolCount,
+                    scoped = scopedCount,
+                    scopedScene = scopedSceneCount,
+                    scopedPrefabStage = scopedPrefabStageCount,
+                    scopedDdol = scopedDdolCount
+                },
+                scope = new
+                {
+                    includeInactive = options.IncludeInactive,
+                    includePrefabStage = options.IncludePrefabStage,
+                    includeDontDestroyOnLoad = options.IncludeDontDestroyOnLoad,
+                    scene = options.SceneName,
+                    scenePath = options.ScenePath
+                },
+                activeScene = new
+                {
+                    name = SceneManager.GetActiveScene().name,
+                    path = SceneManager.GetActiveScene().path,
+                    handle = SceneManager.GetActiveScene().handle
+                },
+                loadedScenes = loadedScenes,
+                prefabStage = new
+                {
+                    isOpen = prefabStage != null,
+                    assetPath = prefabStage?.assetPath,
+                    sceneHandle = prefabStage != null && prefabStage.scene.IsValid() ? prefabStage.scene.handle : -1,
+                    rootCount = prefabStage != null && prefabStage.scene.IsValid() && prefabStage.scene.isLoaded ? prefabStage.scene.rootCount : 0
+                }
+            };
+        }
+
         public static void MarkDirty()
         {
             _isDirty = true;
@@ -442,7 +710,7 @@ namespace AIBridge.Editor
             return string.IsNullOrWhiteSpace(path) ? null : path.Replace('\\', '/').Trim('/');
         }
 
-        private static PrefabStage GetCurrentPrefabStageSafe()
+        internal static PrefabStage GetCurrentPrefabStageSafe()
         {
             try
             {

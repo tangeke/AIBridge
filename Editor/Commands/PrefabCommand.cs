@@ -31,6 +31,14 @@ namespace AIBridge.Editor
                         return GetPrefabInfo(request);
                     case "get_hierarchy":
                         return GetPrefabHierarchy(request);
+                    case "open_stage":
+                        return ExecutePrefabStageAction(request, "open");
+                    case "close_stage":
+                        return ExecutePrefabStageAction(request, "close");
+                    case "get_stage_state":
+                        return ExecutePrefabStageAction(request, "get_state");
+                    case "wait_stage_opened":
+                        return ExecutePrefabStageAction(request, "wait_opened");
                     case "apply":
                         return ApplyPrefab(request);
                     case "get_overrides":
@@ -38,7 +46,7 @@ namespace AIBridge.Editor
                     case "revert":
                         return RevertPrefab(request);
                     default:
-                        return CommandResult.Failure(request.id, $"Unknown action: {action}. Supported: instantiate, save, unpack, get_info, get_hierarchy, apply, get_overrides, revert");
+                        return CommandResult.Failure(request.id, $"Unknown action: {action}. Supported: instantiate, save, unpack, get_info, get_hierarchy, open_stage, close_stage, get_stage_state, wait_stage_opened, apply, get_overrides, revert");
                 }
             }
             catch (Exception ex)
@@ -356,6 +364,29 @@ namespace AIBridge.Editor
                 prefabPath = prefabPath,
                 applied = true
             });
+        }
+
+        private CommandResult ExecutePrefabStageAction(CommandRequest request, string prefabStageAction)
+        {
+            var stageRequest = new CommandRequest
+            {
+                id = request.id,
+                type = "prefab_stage",
+                @params = request.@params != null
+                    ? new System.Collections.Generic.Dictionary<string, object>(request.@params)
+                    : new System.Collections.Generic.Dictionary<string, object>(),
+                timeout = request.timeout,
+                clientId = request.clientId,
+                sessionId = request.sessionId,
+                batchId = request.batchId,
+                parentId = request.parentId,
+                submittedAtUtc = request.submittedAtUtc,
+                cancellable = request.cancellable,
+                metadata = request.metadata
+            };
+            stageRequest.@params["action"] = prefabStageAction;
+
+            return new PrefabStageCommand().Execute(stageRequest);
         }
 
         private CommandResult GetOverrides(CommandRequest request)

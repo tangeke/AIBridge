@@ -28,6 +28,7 @@ namespace AIBridgeCLI.Commands
             Register(new SelectionCommandBuilder());
             Register(new SceneCommandBuilder());
             Register(new PrefabCommandBuilder());
+            Register(new PrefabStageCommandBuilder());
             Register(new AssetCommandBuilder());
             Register(new MenuItemCommandBuilder());
             Register(new GetLogsCommandBuilder());

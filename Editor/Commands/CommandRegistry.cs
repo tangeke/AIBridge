@@ -85,6 +85,7 @@ namespace AIBridge.Editor
                 }
             }
 
+            EnsureKnownCommandsRegistered();
             _initialized = true;
             AIBridgeLogger.LogInfo($"CommandRegistry initialized with {Commands.Count} commands");
         }
@@ -113,7 +114,12 @@ namespace AIBridge.Editor
                 Initialize();
             }
 
-            return Commands.TryGetValue(type, out command);
+            if (Commands.TryGetValue(type, out command))
+            {
+                return true;
+            }
+
+            return TryRegisterFallbackCommand(type, out command);
         }
 
         /// <summary>
@@ -136,6 +142,56 @@ namespace AIBridge.Editor
         {
             Commands.Clear();
             _initialized = false;
+        }
+
+        private static void EnsureKnownCommandsRegistered()
+        {
+            TryRegisterKnownCommand(() => new PrefabStageCommand());
+        }
+
+        private static bool TryRegisterFallbackCommand(string type, out ICommand command)
+        {
+            command = null;
+
+            if (string.IsNullOrWhiteSpace(type))
+            {
+                return false;
+            }
+
+            switch (type)
+            {
+                case "prefab_stage":
+                    return TryRegisterKnownCommand(() => new PrefabStageCommand(), out command);
+                default:
+                    return false;
+            }
+        }
+
+        private static void TryRegisterKnownCommand(Func<ICommand> factory)
+        {
+            TryRegisterKnownCommand(factory, out _);
+        }
+
+        private static bool TryRegisterKnownCommand(Func<ICommand> factory, out ICommand command)
+        {
+            command = null;
+
+            try
+            {
+                command = factory();
+                if (command == null || string.IsNullOrWhiteSpace(command.Type))
+                {
+                    return false;
+                }
+
+                Register(command);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                AIBridgeLogger.LogError($"Failed to register fallback command: {ex.Message}");
+                return false;
+            }
         }
     }
 }

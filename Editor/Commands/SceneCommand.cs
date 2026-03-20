@@ -32,10 +32,12 @@ namespace AIBridge.Editor
                         return GetHierarchy(request);
                     case "get_active":
                         return GetActiveScene(request);
+                    case "wait_loaded":
+                        return WaitLoaded(request);
                     case "new":
                         return NewScene(request);
                     default:
-                        return CommandResult.Failure(request.id, $"Unknown action: {action}. Supported: load, save, get_hierarchy, get_active, new");
+                        return CommandResult.Failure(request.id, $"Unknown action: {action}. Supported: load, save, get_hierarchy, get_active, wait_loaded, new");
                 }
             }
             catch (Exception ex)
@@ -133,6 +135,17 @@ namespace AIBridge.Editor
                 isDirty = scene.isDirty,
                 rootCount = scene.rootCount
             });
+        }
+
+        private CommandResult WaitLoaded(CommandRequest request)
+        {
+            var scenePath = request.GetParam<string>("scenePath", null);
+            if (string.IsNullOrWhiteSpace(scenePath))
+            {
+                return CommandResult.Failure(request.id, "scene wait_loaded requires 'scenePath'");
+            }
+
+            return CommandWaitScheduler.Register(request, "waiting_scene_loaded", $"Waiting for scene '{scenePath}'");
         }
 
         private CommandResult NewScene(CommandRequest request)

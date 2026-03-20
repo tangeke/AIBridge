@@ -3,6 +3,8 @@ using System.IO;
 using System.Linq;
 using UnityEditor;
 using UnityEditor.Compilation;
+using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace AIBridge.Editor
 {
@@ -40,12 +42,16 @@ namespace AIBridge.Editor
                         return Pause(request);
                     case "get_state":
                         return GetState(request);
+                    case "wait":
+                        return Wait(request);
+                    case "get_context":
+                        return GetContext(request);
                     case "diagnostics":
                         return GetDiagnostics(request);
                     case "log":
                         return Log(request);
                     default:
-                        return CommandResult.Failure(request.id, $"Unknown action: {action}. Supported: undo, redo, compile, refresh, play, stop, pause, get_state, diagnostics, log");
+                        return CommandResult.Failure(request.id, $"Unknown action: {action}. Supported: undo, redo, compile, refresh, play, stop, pause, get_state, wait, get_context, diagnostics, log");
                 }
             }
             catch (Exception ex)
@@ -197,6 +203,76 @@ namespace AIBridge.Editor
             });
         }
 
+        private CommandResult Wait(CommandRequest request)
+        {
+            var hasAnyCondition = request.HasParam("playmode") || request.HasParam("compile") || request.HasParam("domainReload");
+            if (!hasAnyCondition)
+            {
+                return CommandResult.Failure(request.id, "editor wait requires at least one of 'playmode', 'compile', or 'domainReload'");
+            }
+
+            return CommandWaitScheduler.Register(request, "waiting_editor_state", "Waiting for editor state");
+        }
+
+        private CommandResult GetContext(CommandRequest request)
+        {
+            var activeScene = SceneManager.GetActiveScene();
+            var loadedScenes = Enumerable.Range(0, SceneManager.sceneCount)
+                .Select(index => SceneManager.GetSceneAt(index))
+                .Where(scene => scene.IsValid())
+                .Select(scene => (object)new
+                {
+                    name = scene.name,
+                    path = scene.path,
+                    handle = scene.handle,
+                    isLoaded = scene.isLoaded,
+                    isDirty = scene.isDirty,
+                    rootCount = scene.rootCount,
+                    isActive = scene.handle == activeScene.handle
+                })
+                .ToArray();
+
+            var prefabStage = SceneGameObjectResolver.GetCurrentPrefabStageSafe();
+            var activeObject = Selection.activeObject;
+            var activeGameObject = Selection.activeGameObject;
+            var selectionEntry = activeGameObject != null ? SceneGameObjectResolver.GetEntry(activeGameObject) : null;
+            var selectedAssetPath = activeObject != null ? AssetDatabase.GetAssetPath(activeObject) : null;
+
+            return CommandResult.Success(request.id, new
+            {
+                editor = new
+                {
+                    isPlaying = EditorApplication.isPlaying,
+                    isPaused = EditorApplication.isPaused,
+                    isCompiling = EditorApplication.isCompiling,
+                    isUpdating = EditorApplication.isUpdating,
+                    domainReloadPending = EditorApplication.isCompiling || EditorApplication.isUpdating,
+                    watcherBackend = AIBridge.WatcherBackend
+                },
+                activeScene = new
+                {
+                    name = activeScene.name,
+                    path = activeScene.path,
+                    handle = activeScene.handle,
+                    isLoaded = activeScene.isLoaded,
+                    isDirty = activeScene.isDirty,
+                    rootCount = activeScene.rootCount
+                },
+                loadedScenes = loadedScenes,
+                prefabStage = new
+                {
+                    isOpen = prefabStage != null,
+                    assetPath = prefabStage?.assetPath,
+                    prefabName = prefabStage?.prefabContentsRoot != null ? prefabStage.prefabContentsRoot.name : null,
+                    sceneName = prefabStage != null ? prefabStage.scene.name : null,
+                    scenePath = prefabStage != null ? prefabStage.scene.path : null,
+                    sceneHandle = prefabStage != null && prefabStage.scene.IsValid() ? prefabStage.scene.handle : -1,
+                    rootCount = prefabStage != null && prefabStage.scene.IsValid() && prefabStage.scene.isLoaded ? prefabStage.scene.rootCount : 0
+                },
+                selection = BuildSelectionContext(activeObject, activeGameObject, selectionEntry, selectedAssetPath)
+            });
+        }
+
         private CommandResult GetDiagnostics(CommandRequest request)
         {
             var bridgeDirectory = AIBridge.BridgeDirectory;
@@ -283,6 +359,69 @@ namespace AIBridge.Editor
                 message = message,
                 logType = logType
             });
+        }
+
+        private object BuildSelectionContext(UnityEngine.Object activeObject, GameObject activeGameObject, SceneGameObjectResolver.SceneGameObjectEntry selectionEntry, string selectedAssetPath)
+        {
+            if (activeObject == null)
+            {
+                return new
+                {
+                    count = Selection.objects.Length,
+                    activeObject = (string)null,
+                    activeType = (string)null,
+                    instanceId = 0,
+                    scopeKind = "none",
+                    scopePath = (string)null,
+                    scenePath = (string)null,
+                    hierarchyPath = (string)null,
+                    globalId = (string)null,
+                    assetPath = (string)null
+                };
+            }
+
+            if (activeGameObject != null)
+            {
+                var scopeKind = selectionEntry != null && selectionEntry.IsPrefabStageObject
+                    ? "prefabStage"
+                    : selectionEntry != null && selectionEntry.IsDontDestroyOnLoadObject
+                        ? "ddol"
+                        : "scene";
+
+                var scopePath = selectionEntry != null && selectionEntry.IsPrefabStageObject
+                    ? selectionEntry.ScenePath
+                    : selectionEntry != null && selectionEntry.IsDontDestroyOnLoadObject
+                        ? "DontDestroyOnLoad"
+                        : selectionEntry?.ScenePath ?? activeGameObject.scene.path;
+
+                return new
+                {
+                    count = Selection.objects.Length,
+                    activeObject = activeObject.name,
+                    activeType = activeObject.GetType().Name,
+                    instanceId = activeObject.GetInstanceID(),
+                    scopeKind = scopeKind,
+                    scopePath = scopePath,
+                    scenePath = selectionEntry?.ScenePath ?? activeGameObject.scene.path,
+                    hierarchyPath = selectionEntry?.Path ?? SceneGameObjectResolver.GetHierarchyPath(activeGameObject),
+                    globalId = selectionEntry?.GlobalId ?? SceneGameObjectResolver.GetGlobalId(activeGameObject),
+                    assetPath = string.IsNullOrWhiteSpace(selectedAssetPath) ? null : selectedAssetPath
+                };
+            }
+
+            return new
+            {
+                count = Selection.objects.Length,
+                activeObject = activeObject.name,
+                activeType = activeObject.GetType().Name,
+                instanceId = activeObject.GetInstanceID(),
+                scopeKind = string.IsNullOrWhiteSpace(selectedAssetPath) ? "editorObject" : "asset",
+                scopePath = string.IsNullOrWhiteSpace(selectedAssetPath) ? activeObject.GetType().Name : selectedAssetPath,
+                scenePath = (string)null,
+                hierarchyPath = (string)null,
+                globalId = (string)null,
+                assetPath = string.IsNullOrWhiteSpace(selectedAssetPath) ? null : selectedAssetPath
+            };
         }
     }
 }

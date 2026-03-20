@@ -12,7 +12,7 @@ namespace AIBridgeCLI.Commands
 
         public override string[] Actions => new[]
         {
-            "instantiate", "save", "unpack", "get_info", "get_hierarchy", "apply", "get_overrides", "revert"
+            "instantiate", "save", "unpack", "get_info", "get_hierarchy", "open_stage", "close_stage", "get_stage_state", "wait_stage_opened", "apply", "get_overrides", "revert"
         };
 
         protected override Dictionary<string, List<ParameterInfo>> ActionParameters => new Dictionary<string, List<ParameterInfo>>
@@ -63,6 +63,21 @@ namespace AIBridgeCLI.Commands
                 new ParameterInfo("depth", "Max depth to traverse", false, "5"),
                 new ParameterInfo("includeInactive", "Include inactive GameObjects", false, "true"),
                 new ParameterInfo("includeComponents", "Include component type names", false, "true")
+            },
+            ["open_stage"] = new List<ParameterInfo>
+            {
+                new ParameterInfo("prefabPath", "Path to the prefab asset to open in Prefab Stage", false),
+                new ParameterInfo("assetPath", "Alias of prefabPath; can use selected prefab asset or instance as fallback", false)
+            },
+            ["close_stage"] = new List<ParameterInfo>(),
+            ["get_stage_state"] = new List<ParameterInfo>(),
+            ["wait_stage_opened"] = new List<ParameterInfo>
+            {
+                new ParameterInfo("prefabPath", "Optional prefab path to wait for in Prefab Stage", false),
+                new ParameterInfo("assetPath", "Alias of prefabPath", false),
+                new ParameterInfo("opened", "Wait until Prefab Stage open state matches this boolean", false, "true"),
+                new ParameterInfo("timeoutMs", "Internal wait timeout in milliseconds", false, "60000"),
+                new ParameterInfo("pollMs", "Minimum polling interval in milliseconds", false, "100")
             },
             ["apply"] = new List<ParameterInfo>
             {
