@@ -84,11 +84,13 @@ namespace AIBridge.Editor
 
             Undo.RegisterCreatedObjectUndo(go, $"Create {name}");
             Selection.activeGameObject = go;
+            var path = SceneGameObjectResolver.GetLiveHierarchyPath(go.transform);
+            SceneGameObjectResolver.MarkDirty();
 
             return CommandResult.Success(request.id, new
             {
                 name = go.name,
-                path = GetGameObjectPath(go),
+                path = path,
                 instanceId = go.GetInstanceID()
             });
         }
@@ -105,6 +107,7 @@ namespace AIBridge.Editor
             var path = GetGameObjectPath(go);
 
             Undo.DestroyObjectImmediate(go);
+            SceneGameObjectResolver.MarkDirty();
 
             return CommandResult.Success(request.id, new
             {
@@ -123,15 +126,24 @@ namespace AIBridge.Editor
             var maxResults = request.GetParam("maxResults", 50);
 
             var results = new List<GameObjectInfo>();
+            var componentCache = !string.IsNullOrEmpty(withComponent)
+                ? new Dictionary<int, List<string>>()
+                : null;
 
-            foreach (var obj in SceneGameObjectResolver.EnumerateLoadedSceneGameObjects(includeInactive))
+            foreach (var entry in SceneGameObjectResolver.EnumerateLoadedSceneEntries(includeInactive))
             {
                 if (results.Count >= maxResults)
                 {
                     break;
                 }
 
-                if (!string.IsNullOrEmpty(name) && obj.name.IndexOf(name, StringComparison.OrdinalIgnoreCase) < 0)
+                var obj = entry.GameObject;
+                if (obj == null)
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrEmpty(name) && entry.Name.IndexOf(name, StringComparison.OrdinalIgnoreCase) < 0)
                 {
                     continue;
                 }
@@ -141,13 +153,14 @@ namespace AIBridge.Editor
                     continue;
                 }
 
-                if (!string.IsNullOrEmpty(withComponent) && !HasComponent(obj, withComponent))
+                var componentNames = componentCache != null ? GetComponentNames(obj, componentCache) : null;
+                if (!string.IsNullOrEmpty(withComponent) && !HasMatchingComponent(componentNames, withComponent))
                 {
                     continue;
                 }
 
-                results.Add(CreateGameObjectInfo(obj));
-            }            
+                results.Add(CreateGameObjectInfo(obj, entry, componentNames));
+            }
 
             return CommandResult.Success(request.id, new
             {
@@ -170,14 +183,24 @@ namespace AIBridge.Editor
             var limit = Math.Max(1, request.GetParam("limit", 100));
 
             var results = new List<GameObjectInfo>();
-            foreach (var obj in SceneGameObjectResolver.EnumerateLoadedSceneGameObjects(includeInactive))
+            var componentCache = includeComponents || !string.IsNullOrEmpty(withComponent)
+                ? new Dictionary<int, List<string>>()
+                : null;
+
+            foreach (var entry in SceneGameObjectResolver.EnumerateLoadedSceneEntries(includeInactive))
             {
                 if (results.Count >= limit)
                 {
                     break;
                 }
 
-                if (rootOnly && obj.transform.parent != null)
+                var obj = entry.GameObject;
+                if (obj == null)
+                {
+                    continue;
+                }
+
+                if (rootOnly && !entry.IsRoot)
                 {
                     continue;
                 }
@@ -187,12 +210,12 @@ namespace AIBridge.Editor
                     continue;
                 }
 
-                if (!string.IsNullOrEmpty(nameContains) && obj.name.IndexOf(nameContains, StringComparison.OrdinalIgnoreCase) < 0)
+                if (!string.IsNullOrEmpty(nameContains) && entry.Name.IndexOf(nameContains, StringComparison.OrdinalIgnoreCase) < 0)
                 {
                     continue;
                 }
 
-                var path = GetGameObjectPath(obj);
+                var path = entry.Path;
                 if (!string.IsNullOrEmpty(pathContains) && path.IndexOf(pathContains, StringComparison.OrdinalIgnoreCase) < 0)
                 {
                     continue;
@@ -208,30 +231,13 @@ namespace AIBridge.Editor
                     continue;
                 }
 
-                var componentNames = includeComponents || !string.IsNullOrEmpty(withComponent)
-                    ? GetComponentNames(obj)
-                    : null;
-
-                if (!string.IsNullOrEmpty(withComponent))
+                var componentNames = componentCache != null ? GetComponentNames(obj, componentCache) : null;
+                if (!string.IsNullOrEmpty(withComponent) && !HasMatchingComponent(componentNames, withComponent))
                 {
-                    var hasComponent = false;
-                    foreach (var componentName in componentNames)
-                    {
-                        if (string.Equals(componentName, withComponent, StringComparison.OrdinalIgnoreCase) ||
-                            componentName.EndsWith("." + withComponent, StringComparison.OrdinalIgnoreCase))
-                        {
-                            hasComponent = true;
-                            break;
-                        }
-                    }
-
-                    if (!hasComponent)
-                    {
-                        continue;
-                    }
+                    continue;
                 }
 
-                results.Add(CreateGameObjectInfo(obj, path, componentNames));
+                results.Add(CreateGameObjectInfo(obj, entry, componentNames));
             }
 
             return CommandResult.Success(request.id, new
@@ -287,12 +293,14 @@ namespace AIBridge.Editor
 
             Undo.RecordObject(go, $"Rename {oldName}");
             go.name = newName;
+            var path = SceneGameObjectResolver.GetLiveHierarchyPath(go.transform);
+            SceneGameObjectResolver.MarkDirty();
 
             return CommandResult.Success(request.id, new
             {
                 oldName = oldName,
                 newName = go.name,
-                path = GetGameObjectPath(go)
+                path = path
             });
         }
 
@@ -309,12 +317,14 @@ namespace AIBridge.Editor
 
             Undo.RegisterCreatedObjectUndo(duplicate, $"Duplicate {go.name}");
             Selection.activeGameObject = duplicate;
+            var duplicatePath = SceneGameObjectResolver.GetLiveHierarchyPath(duplicate.transform);
+            SceneGameObjectResolver.MarkDirty();
 
             return CommandResult.Success(request.id, new
             {
                 originalName = go.name,
                 duplicateName = duplicate.name,
-                duplicatePath = GetGameObjectPath(duplicate),
+                duplicatePath = duplicatePath,
                 duplicateInstanceId = duplicate.GetInstanceID()
             });
         }
@@ -386,28 +396,33 @@ namespace AIBridge.Editor
 
         private GameObjectInfo CreateGameObjectInfo(GameObject go)
         {
-            return CreateGameObjectInfo(go, GetGameObjectPath(go), null);
+            return CreateGameObjectInfo(go, SceneGameObjectResolver.GetEntry(go), null);
         }
 
-        private GameObjectInfo CreateGameObjectInfo(GameObject go, string path, List<string> componentNames)
+        private GameObjectInfo CreateGameObjectInfo(GameObject go, SceneGameObjectResolver.SceneGameObjectEntry entry, List<string> componentNames)
         {
             return new GameObjectInfo
             {
-                name = go.name,
-                path = path,
+                name = entry?.Name ?? go.name,
+                path = entry?.Path ?? GetGameObjectPath(go),
                 instanceId = go.GetInstanceID(),
                 activeSelf = go.activeSelf,
                 activeInHierarchy = go.activeInHierarchy,
                 tag = go.tag,
                 layer = LayerMask.LayerToName(go.layer),
-                scene = go.scene.name,
+                scene = entry?.SceneName ?? go.scene.name,
                 isPrefabInstance = PrefabUtility.IsPartOfPrefabInstance(go),
                 components = componentNames
             };
         }
 
-        private List<string> GetComponentNames(GameObject go)
+        private List<string> GetComponentNames(GameObject go, Dictionary<int, List<string>> cache = null)
         {
+            if (cache != null && cache.TryGetValue(go.GetInstanceID(), out var cached))
+            {
+                return cached;
+            }
+
             var names = new List<string>();
             foreach (var comp in go.GetComponents<Component>())
             {
@@ -417,22 +432,25 @@ namespace AIBridge.Editor
                 }
             }
 
+            if (cache != null)
+            {
+                cache[go.GetInstanceID()] = names;
+            }
+
             return names;
         }
 
-        private bool HasComponent(GameObject go, string componentName)
+        private bool HasMatchingComponent(List<string> componentNames, string componentName)
         {
-            foreach (var component in go.GetComponents<Component>())
+            if (componentNames == null)
             {
-                if (component == null)
-                {
-                    continue;
-                }
+                return false;
+            }
 
-                var fullName = component.GetType().FullName;
-                var shortName = component.GetType().Name;
-                if (string.Equals(shortName, componentName, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(fullName, componentName, StringComparison.OrdinalIgnoreCase))
+            foreach (var name in componentNames)
+            {
+                if (string.Equals(name, componentName, StringComparison.OrdinalIgnoreCase) ||
+                    name.EndsWith("." + componentName, StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
                 }

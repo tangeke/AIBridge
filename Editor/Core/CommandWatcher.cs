@@ -37,6 +37,22 @@ namespace AIBridge.Editor
         private DateTime _lastScreenshotCleanupTimeUtc = DateTime.MinValue;
         private DateTime _lastFallbackScanUtc = DateTime.MinValue;
 
+        public bool HasPendingWork
+        {
+            get
+            {
+                if (_queue.Count > 0)
+                {
+                    return true;
+                }
+
+                lock (_pendingLock)
+                {
+                    return _pendingCommandFiles.Count > 0 || _pendingControlFiles.Count > 0;
+                }
+            }
+        }
+
         public CommandWatcher(string baseDir)
         {
             _commandsDir = Path.Combine(baseDir, "commands");

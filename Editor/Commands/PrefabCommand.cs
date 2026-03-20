@@ -71,6 +71,7 @@ namespace AIBridge.Editor
 
             // Select the new instance
             Selection.activeGameObject = instance;
+            SceneGameObjectResolver.MarkDirty();
 
             return CommandResult.Success(request.id, new
             {
@@ -162,6 +163,7 @@ namespace AIBridge.Editor
                 : PrefabUnpackMode.OutermostRoot;
 
             PrefabUtility.UnpackPrefabInstance(go, mode, InteractionMode.AutomatedAction);
+            SceneGameObjectResolver.MarkDirty();
 
             return CommandResult.Success(request.id, new
             {
@@ -420,6 +422,7 @@ namespace AIBridge.Editor
             var prefabPath = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(go);
             PrefabUtility.RevertPrefabInstance(go, InteractionMode.AutomatedAction);
             AssetDatabase.Refresh();
+            SceneGameObjectResolver.MarkDirty();
 
             return CommandResult.Success(request.id, new
             {

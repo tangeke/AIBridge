@@ -15,7 +15,8 @@ namespace AIBridge.Editor
         /// <summary>
         /// Polling interval in seconds
         /// </summary>
-        private const float POLL_INTERVAL = 0.1f;
+        private const float IDLE_POLL_INTERVAL = 0.1f;
+        private const float BUSY_POLL_INTERVAL = 0.02f;
 
         /// <summary>
         /// Maximum commands to process per frame
@@ -83,9 +84,12 @@ namespace AIBridge.Editor
                 return;
             }
 
-            // Check polling interval
             var currentTime = EditorApplication.timeSinceStartup;
-            if (currentTime - _lastPollTime < POLL_INTERVAL)
+            var pollInterval = _watcher != null && _watcher.HasPendingWork
+                ? BUSY_POLL_INTERVAL
+                : IDLE_POLL_INTERVAL;
+
+            if (currentTime - _lastPollTime < pollInterval)
             {
                 return;
             }

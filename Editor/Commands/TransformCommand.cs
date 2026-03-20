@@ -186,6 +186,7 @@ namespace AIBridge.Editor
 
             Undo.SetTransformParent(transform, newParent, $"Set Parent {transform.name}");
             transform.SetParent(newParent, worldPositionStays);
+            SceneGameObjectResolver.MarkDirty();
 
             return CommandResult.Success(request.id, new
             {
