@@ -79,6 +79,9 @@ namespace AIBridge.Editor
             return CommandResult.Success(request.id, new
             {
                 gameObjectName = go.name,
+                path = SceneGameObjectResolver.GetHierarchyPath(go),
+                instanceId = go.GetInstanceID(),
+                globalId = SceneGameObjectResolver.GetGlobalId(go),
                 components = components,
                 count = components.Count
             });
@@ -151,6 +154,9 @@ namespace AIBridge.Editor
             return CommandResult.Success(request.id, new
             {
                 gameObjectName = go.name,
+                path = SceneGameObjectResolver.GetHierarchyPath(go),
+                instanceId = go.GetInstanceID(),
+                globalId = SceneGameObjectResolver.GetGlobalId(go),
                 componentName = component.GetType().Name,
                 properties = properties
             });
@@ -350,20 +356,7 @@ namespace AIBridge.Editor
 
         private GameObject GetTargetGameObject(CommandRequest request)
         {
-            var path = request.GetParam<string>("path", null);
-            var instanceId = request.GetParam("instanceId", 0);
-
-            if (instanceId != 0)
-            {
-                return EditorUtility.InstanceIDToObject(instanceId) as GameObject;
-            }
-
-            if (!string.IsNullOrEmpty(path))
-            {
-                return SceneGameObjectResolver.FindByPath(path);
-            }
-
-            return Selection.activeGameObject;
+            return SceneGameObjectResolver.FindByRequest(request) ?? Selection.activeGameObject;
         }
 
         private object GetPropertyValue(SerializedProperty prop)

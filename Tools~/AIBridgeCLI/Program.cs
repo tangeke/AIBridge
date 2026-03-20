@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using AIBridgeCLI.Commands;
 using AIBridgeCLI.Core;
 using Newtonsoft.Json;
@@ -574,6 +575,11 @@ Options:
                         OutputFormatter.PrintResult(result, outputMode);
                         return result.success ? 0 : 1;
                     }
+                case "watch":
+                case "tail":
+                    {
+                        return WatchCommand(sender, commandId, timeout, outputMode);
+                    }
                 case "cancel":
                     {
                         sender.RequestCancellation(commandId, parsed.GetString("reason"));
@@ -606,6 +612,7 @@ Options:
 Usage:
   AIBridgeCLI command status --id <commandId> [options]
   AIBridgeCLI command wait --id <commandId> [--timeout <ms>] [options]
+  AIBridgeCLI command watch --id <commandId> [--timeout <ms>] [options]
   AIBridgeCLI command cancel --id <commandId> [--reason <text>] [options]
 
 Options:
@@ -615,6 +622,65 @@ Options:
   --raw                 Output raw JSON
   --quiet               Quiet mode
 ";
+        }
+
+        static int WatchCommand(CommandSender sender, string commandId, int timeout, OutputMode outputMode)
+        {
+            var startedAtUtc = DateTime.UtcNow;
+            var lastSeen = (CommandResult)null;
+            var lastSnapshot = string.Empty;
+
+            while ((DateTime.UtcNow - startedAtUtc).TotalMilliseconds < timeout)
+            {
+                var result = sender.GetStatus(commandId);
+                if (result != null)
+                {
+                    var snapshot = JsonConvert.SerializeObject(new
+                    {
+                        result.status,
+                        result.phase,
+                        result.progress,
+                        result.lastHeartbeatUtc,
+                        result.lastMessage,
+                        result.error,
+                        result.data
+                    });
+
+                    if (!string.Equals(snapshot, lastSnapshot, StringComparison.Ordinal))
+                    {
+                        OutputFormatter.PrintResult(result, outputMode);
+                        lastSnapshot = snapshot;
+                    }
+
+                    lastSeen = result;
+                    if (CommandStatus.IsTerminal(result.status))
+                    {
+                        return result.success ? 0 : 1;
+                    }
+                }
+
+                Thread.Sleep(200);
+            }
+
+            var timeoutResult = new CommandResult
+            {
+                id = commandId,
+                success = false,
+                status = CommandStatus.Timeout,
+                phase = lastSeen?.phase,
+                progress = lastSeen?.progress,
+                lastHeartbeatUtc = lastSeen?.lastHeartbeatUtc,
+                lastMessage = lastSeen?.lastMessage,
+                queuedAtUtc = lastSeen?.queuedAtUtc,
+                startedAtUtc = lastSeen?.startedAtUtc,
+                error = lastSeen == null
+                    ? $"Timeout waiting for command {commandId}."
+                    : $"Timeout waiting for command {commandId}. Last known status: {lastSeen.status}.",
+                data = lastSeen?.data
+            };
+
+            OutputFormatter.PrintResult(timeoutResult, outputMode);
+            return 1;
         }
 
         /// <summary>

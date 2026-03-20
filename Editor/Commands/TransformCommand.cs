@@ -55,6 +55,9 @@ namespace AIBridge.Editor
             return CommandResult.Success(request.id, new
             {
                 name = transform.name,
+                path = SceneGameObjectResolver.GetHierarchyPath(transform),
+                instanceId = transform.gameObject.GetInstanceID(),
+                globalId = SceneGameObjectResolver.GetGlobalId(transform.gameObject),
                 position = new { x = transform.position.x, y = transform.position.y, z = transform.position.z },
                 localPosition = new { x = transform.localPosition.x, y = transform.localPosition.y, z = transform.localPosition.z },
                 rotation = new { x = transform.eulerAngles.x, y = transform.eulerAngles.y, z = transform.eulerAngles.z },
@@ -260,22 +263,8 @@ namespace AIBridge.Editor
 
         private Transform GetTargetTransform(CommandRequest request)
         {
-            var path = request.GetParam<string>("path", null);
-            var instanceId = request.GetParam("instanceId", 0);
-
-            if (instanceId != 0)
-            {
-                var go = EditorUtility.InstanceIDToObject(instanceId) as GameObject;
-                return go?.transform;
-            }
-
-            if (!string.IsNullOrEmpty(path))
-            {
-                var go = SceneGameObjectResolver.FindByPath(path);
-                return go?.transform;
-            }
-
-            return Selection.activeTransform;
+            var go = SceneGameObjectResolver.FindByRequest(request);
+            return go != null ? go.transform : Selection.activeTransform;
         }
     }
 }

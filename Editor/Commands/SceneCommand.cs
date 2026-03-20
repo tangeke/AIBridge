@@ -153,12 +153,20 @@ namespace AIBridge.Editor
 
         private HierarchyNode BuildHierarchyNode(GameObject go, int remainingDepth, bool includeInactive)
         {
+            var entry = SceneGameObjectResolver.GetEntry(go);
             var node = new HierarchyNode
             {
                 name = go.name,
+                path = entry?.Path ?? SceneGameObjectResolver.GetHierarchyPath(go),
+                parentPath = entry?.ParentPath,
+                instanceId = go.GetInstanceID(),
+                globalId = SceneGameObjectResolver.GetGlobalId(go),
                 active = go.activeSelf,
                 activeSelf = go.activeSelf,
                 activeInHierarchy = go.activeInHierarchy,
+                depth = entry?.Depth ?? GetDepth(go.transform),
+                scenePath = entry?.ScenePath ?? go.scene.path,
+                isPrefabInstance = PrefabUtility.IsPartOfPrefabInstance(go),
                 components = new List<string>()
             };
 
@@ -188,13 +196,32 @@ namespace AIBridge.Editor
             return node;
         }
 
+        private int GetDepth(Transform transform)
+        {
+            var depth = 0;
+            while (transform != null && transform.parent != null)
+            {
+                depth++;
+                transform = transform.parent;
+            }
+
+            return depth;
+        }
+
         [Serializable]
         private class HierarchyNode
         {
             public string name;
+            public string path;
+            public string parentPath;
+            public int instanceId;
+            public string globalId;
             public bool active;
             public bool activeSelf;
             public bool activeInHierarchy;
+            public int depth;
+            public string scenePath;
+            public bool isPrefabInstance;
             public List<string> components;
             public List<HierarchyNode> children;
         }

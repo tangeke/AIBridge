@@ -24,6 +24,11 @@ namespace AIBridgeCLI.Commands
             ["set"] = new List<ParameterInfo>
             {
                 new ParameterInfo("path", "Path to the GameObject", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false"),
                 new ParameterInfo("assetPath", "Path to an asset", false),
                 new ParameterInfo("instanceId", "Instance ID of the object", false),
                 new ParameterInfo("instanceIds", "Multiple instance IDs (comma-separated)", false)
@@ -32,12 +37,22 @@ namespace AIBridgeCLI.Commands
             ["add"] = new List<ParameterInfo>
             {
                 new ParameterInfo("path", "Path to the GameObject", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false"),
                 new ParameterInfo("assetPath", "Path to an asset", false),
                 new ParameterInfo("instanceId", "Instance ID of the object", false)
             },
             ["remove"] = new List<ParameterInfo>
             {
                 new ParameterInfo("path", "Path to the GameObject", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false"),
                 new ParameterInfo("assetPath", "Path to an asset", false),
                 new ParameterInfo("instanceId", "Instance ID of the object", false)
             }

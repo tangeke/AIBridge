@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace AIBridgeCLI.Commands
 {
     /// <summary>
-    /// Editor command builder: log, undo, redo, compile, refresh, play, stop, pause, get_state
+    /// Editor command builder: log, undo, redo, compile, refresh, play, stop, pause, get_state, diagnostics
     /// </summary>
     public class EditorCommandBuilder : BaseCommandBuilder
     {
@@ -12,7 +12,7 @@ namespace AIBridgeCLI.Commands
 
         public override string[] Actions => new[]
         {
-            "log", "undo", "redo", "compile", "refresh", "play", "stop", "pause", "get_state"
+            "log", "undo", "redo", "compile", "refresh", "play", "stop", "pause", "get_state", "diagnostics"
         };
 
         protected override Dictionary<string, List<ParameterInfo>> ActionParameters => new Dictionary<string, List<ParameterInfo>>
@@ -42,7 +42,8 @@ namespace AIBridgeCLI.Commands
                 new ParameterInfo("toggle", "Toggle pause state", false, "true"),
                 new ParameterInfo("pause", "Set pause state directly", false)
             },
-            ["get_state"] = new List<ParameterInfo>()
+            ["get_state"] = new List<ParameterInfo>(),
+            ["diagnostics"] = new List<ParameterInfo>()
         };
     }
 }

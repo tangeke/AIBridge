@@ -26,20 +26,38 @@ namespace AIBridgeCLI.Commands
             ["destroy"] = new List<ParameterInfo>
             {
                 new ParameterInfo("path", "Path to the GameObject in hierarchy", false),
-                new ParameterInfo("instanceId", "Instance ID of the GameObject", false)
+                new ParameterInfo("instanceId", "Instance ID of the GameObject", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false")
             },
             ["find"] = new List<ParameterInfo>
             {
                 new ParameterInfo("name", "Name to search for", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("pathContains", "Filter by partial hierarchy path", false),
+                new ParameterInfo("pathEquals", "Filter by exact hierarchy path", false),
+                new ParameterInfo("parentPath", "Filter by exact parent hierarchy path", false),
                 new ParameterInfo("tag", "Tag to search for", false),
                 new ParameterInfo("withComponent", "Component type to filter by", false),
                 new ParameterInfo("includeInactive", "Include objects under inactive parents", false, "true"),
+                new ParameterInfo("directChildrenOnly", "When used with path filters, only return immediate children of that path", false, "false"),
+                new ParameterInfo("depth", "Maximum absolute hierarchy depth (root = 0)", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false"),
                 new ParameterInfo("maxResults", "Maximum number of results", false, "10")
             },
             ["query"] = new List<ParameterInfo>
             {
                 new ParameterInfo("nameContains", "Filter by partial object name", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
                 new ParameterInfo("pathContains", "Filter by partial hierarchy path", false),
+                new ParameterInfo("pathEquals", "Filter by exact hierarchy path", false),
+                new ParameterInfo("parentPath", "Filter by exact parent hierarchy path", false),
                 new ParameterInfo("tag", "Filter by tag", false),
                 new ParameterInfo("layer", "Filter by layer name", false),
                 new ParameterInfo("withComponent", "Filter by component type name", false),
@@ -47,12 +65,23 @@ namespace AIBridgeCLI.Commands
                 new ParameterInfo("rootOnly", "Only return root objects", false, "false"),
                 new ParameterInfo("prefabOnly", "Only return prefab instances", false, "false"),
                 new ParameterInfo("includeComponents", "Include component type names", false, "false"),
+                new ParameterInfo("directChildrenOnly", "When used with path filters, only return immediate children of that path", false, "false"),
+                new ParameterInfo("depth", "Maximum absolute hierarchy depth (root = 0)", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false"),
                 new ParameterInfo("limit", "Maximum number of results", false, "100")
             },
             ["set_active"] = new List<ParameterInfo>
             {
                 new ParameterInfo("path", "Path to the GameObject", false),
                 new ParameterInfo("instanceId", "Instance ID of the GameObject", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false"),
                 new ParameterInfo("active", "Set active state", false),
                 new ParameterInfo("toggle", "Toggle active state", false)
             },
@@ -60,17 +89,32 @@ namespace AIBridgeCLI.Commands
             {
                 new ParameterInfo("path", "Path to the GameObject", false),
                 new ParameterInfo("instanceId", "Instance ID of the GameObject", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false"),
                 new ParameterInfo("newName", "New name for the GameObject", true)
             },
             ["duplicate"] = new List<ParameterInfo>
             {
                 new ParameterInfo("path", "Path to the GameObject to duplicate", false),
-                new ParameterInfo("instanceId", "Instance ID of the GameObject", false)
+                new ParameterInfo("instanceId", "Instance ID of the GameObject", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false")
             },
             ["get_info"] = new List<ParameterInfo>
             {
                 new ParameterInfo("path", "Path to the GameObject", false),
-                new ParameterInfo("instanceId", "Instance ID of the GameObject", false)
+                new ParameterInfo("instanceId", "Instance ID of the GameObject", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false")
             }
         };
     }

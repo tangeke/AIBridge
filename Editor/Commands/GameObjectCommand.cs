@@ -122,15 +122,22 @@ namespace AIBridge.Editor
             var name = request.GetParam<string>("name", null);
             var tag = request.GetParam<string>("tag", null);
             var withComponent = request.GetParam<string>("withComponent", null);
+            var globalId = request.GetParam<string>("globalId", null);
+            var pathContains = request.GetParam<string>("pathContains", null);
+            var pathEquals = NormalizePath(request.GetParam<string>("pathEquals", null));
+            var parentPath = NormalizePath(request.GetParam<string>("parentPath", null));
             var includeInactive = request.GetParam("includeInactive", true);
+            var directChildrenOnly = request.GetParam("directChildrenOnly", false);
+            var depth = request.HasParam("depth") ? request.GetParam("depth", -1) : -1;
             var maxResults = request.GetParam("maxResults", 50);
 
             var results = new List<GameObjectInfo>();
             var componentCache = !string.IsNullOrEmpty(withComponent)
                 ? new Dictionary<int, List<string>>()
                 : null;
+            var scope = SceneGameObjectResolver.CreateQueryOptions(request, includeInactive);
 
-            foreach (var entry in SceneGameObjectResolver.EnumerateLoadedSceneEntries(includeInactive))
+            foreach (var entry in EnumerateCandidateEntries(scope, globalId))
             {
                 if (results.Count >= maxResults)
                 {
@@ -149,6 +156,11 @@ namespace AIBridge.Editor
                 }
 
                 if (!string.IsNullOrEmpty(tag) && !string.Equals(obj.tag, tag, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (!MatchesPathFilters(entry, pathContains, pathEquals, parentPath, directChildrenOnly, depth))
                 {
                     continue;
                 }
@@ -172,7 +184,10 @@ namespace AIBridge.Editor
         private CommandResult Query(CommandRequest request)
         {
             var nameContains = request.GetParam<string>("nameContains", null);
+            var globalId = request.GetParam<string>("globalId", null);
             var pathContains = request.GetParam<string>("pathContains", null);
+            var pathEquals = NormalizePath(request.GetParam<string>("pathEquals", null));
+            var parentPath = NormalizePath(request.GetParam<string>("parentPath", null));
             var tag = request.GetParam<string>("tag", null);
             var layer = request.GetParam<string>("layer", null);
             var withComponent = request.GetParam<string>("withComponent", null);
@@ -180,14 +195,17 @@ namespace AIBridge.Editor
             var rootOnly = request.GetParam("rootOnly", false);
             var prefabOnly = request.GetParam("prefabOnly", false);
             var includeComponents = request.GetParam("includeComponents", false);
+            var directChildrenOnly = request.GetParam("directChildrenOnly", false);
+            var depth = request.HasParam("depth") ? request.GetParam("depth", -1) : -1;
             var limit = Math.Max(1, request.GetParam("limit", 100));
 
             var results = new List<GameObjectInfo>();
             var componentCache = includeComponents || !string.IsNullOrEmpty(withComponent)
                 ? new Dictionary<int, List<string>>()
                 : null;
+            var scope = SceneGameObjectResolver.CreateQueryOptions(request, includeInactive);
 
-            foreach (var entry in SceneGameObjectResolver.EnumerateLoadedSceneEntries(includeInactive))
+            foreach (var entry in EnumerateCandidateEntries(scope, globalId))
             {
                 if (results.Count >= limit)
                 {
@@ -215,8 +233,7 @@ namespace AIBridge.Editor
                     continue;
                 }
 
-                var path = entry.Path;
-                if (!string.IsNullOrEmpty(pathContains) && path.IndexOf(pathContains, StringComparison.OrdinalIgnoreCase) < 0)
+                if (!MatchesPathFilters(entry, pathContains, pathEquals, parentPath, directChildrenOnly, depth))
                 {
                     continue;
                 }
@@ -246,6 +263,27 @@ namespace AIBridge.Editor
                 count = results.Count,
                 limit = limit
             });
+        }
+
+        private IEnumerable<SceneGameObjectResolver.SceneGameObjectEntry> EnumerateCandidateEntries(
+            SceneGameObjectResolver.SceneQueryOptions scope,
+            string globalId)
+        {
+            if (string.IsNullOrWhiteSpace(globalId))
+            {
+                return SceneGameObjectResolver.EnumerateLoadedSceneEntries(scope);
+            }
+
+            var gameObject = SceneGameObjectResolver.FindByReference(globalId: globalId, options: scope);
+            if (gameObject == null)
+            {
+                return Array.Empty<SceneGameObjectResolver.SceneGameObjectEntry>();
+            }
+
+            var entry = SceneGameObjectResolver.GetEntry(gameObject);
+            return entry == null
+                ? Array.Empty<SceneGameObjectResolver.SceneGameObjectEntry>()
+                : new[] { entry };
         }
 
         private CommandResult SetActive(CommandRequest request)
@@ -353,17 +391,25 @@ namespace AIBridge.Editor
                 children.Add(go.transform.GetChild(i).name);
             }
 
+            var entry = SceneGameObjectResolver.GetEntry(go);
+
             return CommandResult.Success(request.id, new
             {
                 name = go.name,
-                path = GetGameObjectPath(go),
+                path = entry?.Path ?? GetGameObjectPath(go),
+                parentPath = entry?.ParentPath,
                 instanceId = go.GetInstanceID(),
+                globalId = SceneGameObjectResolver.GetGlobalId(go),
                 tag = go.tag,
                 layer = LayerMask.LayerToName(go.layer),
                 layerIndex = go.layer,
+                scene = entry?.SceneName ?? go.scene.name,
+                scenePath = entry?.ScenePath ?? go.scene.path,
+                depth = entry?.Depth ?? GetDepth(go.transform),
                 activeSelf = go.activeSelf,
                 activeInHierarchy = go.activeInHierarchy,
                 isStatic = go.isStatic,
+                isPrefabInstance = PrefabUtility.IsPartOfPrefabInstance(go),
                 components = components,
                 childCount = childCount,
                 children = children,
@@ -373,20 +419,7 @@ namespace AIBridge.Editor
 
         private GameObject GetTargetGameObject(CommandRequest request)
         {
-            var path = request.GetParam<string>("path", null);
-            var instanceId = request.GetParam("instanceId", 0);
-
-            if (instanceId != 0)
-            {
-                return EditorUtility.InstanceIDToObject(instanceId) as GameObject;
-            }
-
-            if (!string.IsNullOrEmpty(path))
-            {
-                return SceneGameObjectResolver.FindByPath(path);
-            }
-
-            return Selection.activeGameObject;
+            return SceneGameObjectResolver.FindByRequest(request) ?? Selection.activeGameObject;
         }
 
         private string GetGameObjectPath(GameObject go)
@@ -405,12 +438,16 @@ namespace AIBridge.Editor
             {
                 name = entry?.Name ?? go.name,
                 path = entry?.Path ?? GetGameObjectPath(go),
+                parentPath = entry?.ParentPath,
                 instanceId = go.GetInstanceID(),
+                globalId = SceneGameObjectResolver.GetGlobalId(go),
                 activeSelf = go.activeSelf,
                 activeInHierarchy = go.activeInHierarchy,
                 tag = go.tag,
                 layer = LayerMask.LayerToName(go.layer),
                 scene = entry?.SceneName ?? go.scene.name,
+                scenePath = entry?.ScenePath ?? go.scene.path,
+                depth = entry?.Depth ?? GetDepth(go.transform),
                 isPrefabInstance = PrefabUtility.IsPartOfPrefabInstance(go),
                 components = componentNames
             };
@@ -459,17 +496,96 @@ namespace AIBridge.Editor
             return false;
         }
 
+        private bool MatchesPathFilters(
+            SceneGameObjectResolver.SceneGameObjectEntry entry,
+            string pathContains,
+            string pathEquals,
+            string parentPath,
+            bool directChildrenOnly,
+            int depth)
+        {
+            if (entry == null)
+            {
+                return false;
+            }
+
+            if (depth >= 0 && entry.Depth > depth)
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrEmpty(parentPath) &&
+                !string.Equals(entry.ParentPath, parentPath, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrEmpty(pathEquals))
+            {
+                if (directChildrenOnly)
+                {
+                    if (!string.Equals(entry.ParentPath, pathEquals, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+                }
+                else if (!string.Equals(entry.Path, pathEquals, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(pathContains))
+            {
+                var normalizedPathContains = NormalizePath(pathContains);
+                if (directChildrenOnly && string.IsNullOrEmpty(parentPath) && string.IsNullOrEmpty(pathEquals))
+                {
+                    if (!string.Equals(entry.ParentPath, normalizedPathContains, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+                }
+                else if (entry.Path.IndexOf(normalizedPathContains, StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private string NormalizePath(string path)
+        {
+            return string.IsNullOrWhiteSpace(path) ? null : path.Replace('\\', '/').Trim('/');
+        }
+
+        private int GetDepth(Transform transform)
+        {
+            var depth = 0;
+            while (transform != null && transform.parent != null)
+            {
+                depth++;
+                transform = transform.parent;
+            }
+
+            return depth;
+        }
+
         [Serializable]
         private class GameObjectInfo
         {
             public string name;
             public string path;
+            public string parentPath;
             public int instanceId;
+            public string globalId;
             public bool activeSelf;
             public bool activeInHierarchy;
             public string tag;
             public string layer;
             public string scene;
+            public string scenePath;
+            public int depth;
             public bool isPrefabInstance;
             public List<string> components;
         }

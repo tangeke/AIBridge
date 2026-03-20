@@ -52,15 +52,21 @@ namespace AIBridge.Editor
             // Get selected game objects
             foreach (var go in Selection.gameObjects)
             {
+                var entry = SceneGameObjectResolver.GetEntry(go);
                 var info = new GameObjectInfo
                 {
                     name = go.name,
-                    path = GetGameObjectPath(go),
+                    path = entry?.Path ?? GetGameObjectPath(go),
+                    parentPath = entry?.ParentPath,
                     tag = go.tag,
                     layer = LayerMask.LayerToName(go.layer),
                     activeSelf = go.activeSelf,
                     activeInHierarchy = go.activeInHierarchy,
-                    instanceId = go.GetInstanceID()
+                    instanceId = go.GetInstanceID(),
+                    globalId = SceneGameObjectResolver.GetGlobalId(go),
+                    scenePath = entry?.ScenePath ?? go.scene.path,
+                    depth = entry?.Depth ?? GetDepth(go.transform),
+                    isPrefabInstance = PrefabUtility.IsPartOfPrefabInstance(go)
                 };
 
                 if (includeComponents)
@@ -111,7 +117,6 @@ namespace AIBridge.Editor
 
         private CommandResult SetSelection(CommandRequest request)
         {
-            var path = request.GetParam<string>("path", null);
             var assetPath = request.GetParam<string>("assetPath", null);
             var instanceId = request.GetParam("instanceId", 0);
             var instanceIds = request.GetParam<string>("instanceIds", null);
@@ -144,10 +149,9 @@ namespace AIBridge.Editor
                     }
                 }
             }
-            // By hierarchy path
-            else if (!string.IsNullOrEmpty(path))
+            else if (string.IsNullOrEmpty(assetPath))
             {
-                var go = SceneGameObjectResolver.FindByPath(path);
+                var go = SceneGameObjectResolver.FindByRequest(request);
                 if (go != null)
                 {
                     selectedObject = go;
@@ -166,7 +170,7 @@ namespace AIBridge.Editor
 
             if (selectedObjects.Count == 0)
             {
-                return CommandResult.Failure(request.id, "No objects found to select. Provide 'path', 'assetPath', 'instanceId', or 'instanceIds'");
+                return CommandResult.Failure(request.id, "No objects found to select. Provide 'path', 'globalId', 'assetPath', 'instanceId', or 'instanceIds'");
             }
 
             Selection.objects = selectedObjects.ToArray();
@@ -194,7 +198,6 @@ namespace AIBridge.Editor
 
         private CommandResult AddToSelection(CommandRequest request)
         {
-            var path = request.GetParam<string>("path", null);
             var assetPath = request.GetParam<string>("assetPath", null);
             var instanceId = request.GetParam("instanceId", 0);
 
@@ -204,9 +207,9 @@ namespace AIBridge.Editor
             {
                 objectToAdd = EditorUtility.InstanceIDToObject(instanceId);
             }
-            else if (!string.IsNullOrEmpty(path))
+            else if (string.IsNullOrEmpty(assetPath))
             {
-                objectToAdd = SceneGameObjectResolver.FindByPath(path);
+                objectToAdd = SceneGameObjectResolver.FindByRequest(request);
             }
             else if (!string.IsNullOrEmpty(assetPath))
             {
@@ -235,7 +238,6 @@ namespace AIBridge.Editor
 
         private CommandResult RemoveFromSelection(CommandRequest request)
         {
-            var path = request.GetParam<string>("path", null);
             var assetPath = request.GetParam<string>("assetPath", null);
             var instanceId = request.GetParam("instanceId", 0);
 
@@ -245,9 +247,9 @@ namespace AIBridge.Editor
             {
                 objectToRemove = EditorUtility.InstanceIDToObject(instanceId);
             }
-            else if (!string.IsNullOrEmpty(path))
+            else if (string.IsNullOrEmpty(assetPath))
             {
-                objectToRemove = SceneGameObjectResolver.FindByPath(path);
+                objectToRemove = SceneGameObjectResolver.FindByRequest(request);
             }
             else if (!string.IsNullOrEmpty(assetPath))
             {
@@ -279,16 +281,33 @@ namespace AIBridge.Editor
             return SceneGameObjectResolver.GetHierarchyPath(go);
         }
 
+        private int GetDepth(Transform transform)
+        {
+            var depth = 0;
+            while (transform != null && transform.parent != null)
+            {
+                depth++;
+                transform = transform.parent;
+            }
+
+            return depth;
+        }
+
         [Serializable]
         private class GameObjectInfo
         {
             public string name;
             public string path;
+            public string parentPath;
             public string tag;
             public string layer;
             public bool activeSelf;
             public bool activeInHierarchy;
             public int instanceId;
+            public string globalId;
+            public string scenePath;
+            public int depth;
+            public bool isPrefabInstance;
             public List<string> components;
         }
 

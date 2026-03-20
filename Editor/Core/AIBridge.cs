@@ -32,6 +32,8 @@ namespace AIBridge.Editor
         /// </summary>
         public static string BridgeDirectory { get; private set; }
 
+        public static string WatcherBackend => _watcher?.BackendDescription ?? "uninitialized";
+
         /// <summary>
         /// Enable or disable the bridge
         /// </summary>

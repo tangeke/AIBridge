@@ -53,6 +53,8 @@ namespace AIBridge.Editor
             }
         }
 
+        public string BackendDescription => _watcherInitialized ? "watcher+polling_fallback" : "polling_only";
+
         public CommandWatcher(string baseDir)
         {
             _commandsDir = Path.Combine(baseDir, "commands");
@@ -180,6 +182,10 @@ namespace AIBridge.Editor
                         _queuedAtUtc[request.id] = DateTime.UtcNow.ToString("O");
                         var queued = CommandResult.CreateStatus(request, CommandStatus.Queued);
                         queued.queuedAtUtc = _queuedAtUtc[request.id];
+                        queued.phase = CommandStatus.Queued;
+                        queued.progress = 0d;
+                        queued.lastHeartbeatUtc = DateTime.UtcNow.ToString("O");
+                        queued.lastMessage = "Command queued";
                         queued.cancellationRequested = IsCancellationRequested(request.id);
                         queued.cancellationReason = GetCancellationReason(request.id);
                         WriteResult(queued);
@@ -338,6 +344,10 @@ namespace AIBridge.Editor
                     var running = CommandResult.CreateStatus(request, CommandStatus.Running);
                     running.queuedAtUtc = GetQueuedAtUtc(request.id);
                     running.startedAtUtc = DateTime.UtcNow.ToString("O");
+                    running.phase = "executing";
+                    running.progress = 0.1d;
+                    running.lastHeartbeatUtc = DateTime.UtcNow.ToString("O");
+                    running.lastMessage = $"Executing {request.type}";
                     running.cancellationRequested = IsCancellationRequested(request.id);
                     running.cancellationReason = GetCancellationReason(request.id);
                     WriteResult(running);
@@ -499,6 +509,7 @@ namespace AIBridge.Editor
             result.queuedAtUtc = string.IsNullOrEmpty(result.queuedAtUtc) ? GetQueuedAtUtc(request.id) : result.queuedAtUtc;
             result.startedAtUtc = string.IsNullOrEmpty(result.startedAtUtc) ? DateTime.UtcNow.ToString("O") : result.startedAtUtc;
             result.completedAtUtc = string.IsNullOrEmpty(result.completedAtUtc) ? DateTime.UtcNow.ToString("O") : result.completedAtUtc;
+            result.lastHeartbeatUtc = string.IsNullOrEmpty(result.lastHeartbeatUtc) ? result.completedAtUtc : result.lastHeartbeatUtc;
             result.executionTime = executionTimeMs;
             result.cancellable = request.cancellable;
             result.cancellationRequested = result.cancellationRequested || IsCancellationRequested(request.id);
@@ -508,6 +519,23 @@ namespace AIBridge.Editor
             if (string.IsNullOrEmpty(result.status) || result.status == CommandStatus.Created)
             {
                 result.status = result.success ? CommandStatus.Succeeded : CommandStatus.Failed;
+            }
+
+            if (string.IsNullOrEmpty(result.phase))
+            {
+                result.phase = result.status;
+            }
+
+            if (!result.progress.HasValue)
+            {
+                result.progress = CommandStatus.IsTerminal(result.status) ? 1d : 0.1d;
+            }
+
+            if (string.IsNullOrEmpty(result.lastMessage))
+            {
+                result.lastMessage = result.success
+                    ? "Command completed successfully"
+                    : (string.IsNullOrEmpty(result.error) ? "Command failed" : result.error);
             }
         }
 

@@ -95,7 +95,7 @@ namespace AIBridge.Editor
 
             if (!string.IsNullOrEmpty(gameObjectPath))
             {
-                go = SceneGameObjectResolver.FindByPath(gameObjectPath);
+                go = ResolveSceneTarget(request, "gameObjectPath");
                 if (go == null)
                 {
                     return CommandResult.Failure(request.id, $"GameObject not found: {gameObjectPath}");
@@ -138,7 +138,7 @@ namespace AIBridge.Editor
 
             if (!string.IsNullOrEmpty(gameObjectPath))
             {
-                go = SceneGameObjectResolver.FindByPath(gameObjectPath);
+                go = ResolveSceneTarget(request, "gameObjectPath");
                 if (go == null)
                 {
                     return CommandResult.Failure(request.id, $"GameObject not found: {gameObjectPath}");
@@ -190,7 +190,7 @@ namespace AIBridge.Editor
             }
             else if (!string.IsNullOrEmpty(gameObjectPath))
             {
-                target = SceneGameObjectResolver.FindByPath(gameObjectPath);
+                target = ResolveSceneTarget(request, "gameObjectPath");
                 if (target == null)
                 {
                     return CommandResult.Failure(request.id, $"GameObject not found: {gameObjectPath}");
@@ -214,6 +214,9 @@ namespace AIBridge.Editor
             return CommandResult.Success(request.id, new
             {
                 name = target.name,
+                path = !isPrefabAsset ? SceneGameObjectResolver.GetHierarchyPath(target) : null,
+                instanceId = !isPrefabAsset ? target.GetInstanceID() : 0,
+                globalId = !isPrefabAsset ? SceneGameObjectResolver.GetGlobalId(target) : null,
                 isPrefabAsset = isPrefabAsset,
                 isPrefabInstance = isPrefabInstance,
                 prefabAssetPath = prefabAssetPath,
@@ -321,7 +324,7 @@ namespace AIBridge.Editor
 
             if (!string.IsNullOrEmpty(gameObjectPath))
             {
-                go = SceneGameObjectResolver.FindByPath(gameObjectPath);
+                go = ResolveSceneTarget(request, "gameObjectPath");
                 if (go == null)
                 {
                     return CommandResult.Failure(request.id, $"GameObject not found: {gameObjectPath}");
@@ -436,7 +439,7 @@ namespace AIBridge.Editor
         {
             var gameObjectPath = request.GetParam<string>("gameObjectPath", null);
             var go = !string.IsNullOrEmpty(gameObjectPath)
-                ? SceneGameObjectResolver.FindByPath(gameObjectPath)
+                ? ResolveSceneTarget(request, "gameObjectPath")
                 : Selection.activeGameObject;
 
             if (go == null || !PrefabUtility.IsPartOfPrefabInstance(go))
@@ -445,6 +448,17 @@ namespace AIBridge.Editor
             }
 
             return PrefabUtility.GetNearestPrefabInstanceRoot(go);
+        }
+
+        private GameObject ResolveSceneTarget(CommandRequest request, string pathKey)
+        {
+            var hasExplicitReference =
+                !string.IsNullOrEmpty(request.GetParam<string>(pathKey, null)) ||
+                request.GetParam("instanceId", 0) != 0 ||
+                !string.IsNullOrEmpty(request.GetParam<string>("globalId", null));
+
+            var go = SceneGameObjectResolver.FindByRequest(request, pathKey);
+            return go ?? (hasExplicitReference ? null : Selection.activeGameObject);
         }
 
         private string GetHierarchyPath(Transform transform)

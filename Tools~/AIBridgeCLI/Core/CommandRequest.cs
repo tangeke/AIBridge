@@ -58,6 +58,10 @@ namespace AIBridgeCLI.Core
         public string queuedAtUtc { get; set; }
         public string startedAtUtc { get; set; }
         public string completedAtUtc { get; set; }
+        public double? progress { get; set; }
+        public string phase { get; set; }
+        public string lastHeartbeatUtc { get; set; }
+        public string lastMessage { get; set; }
         public bool cancellable { get; set; }
         public bool cancellationRequested { get; set; }
         public string cancellationReason { get; set; }

@@ -31,6 +31,7 @@ namespace AIBridge.Editor
             public bool IncludeDetails;
             public bool CompilationSeen;
             public DateTime RequestedAtUtc;
+            public DateTime LastHeartbeatWriteUtc;
         }
 
         public CompileCommand()
@@ -81,12 +82,20 @@ namespace AIBridge.Editor
 
         private static void OnUnityCompilationStarted(object context)
         {
+            PendingUnityCompile[] snapshot;
             lock (UnityCompileLock)
             {
                 foreach (var pending in PendingUnityCompiles)
                 {
                     pending.CompilationSeen = true;
                 }
+
+                snapshot = PendingUnityCompiles.ToArray();
+            }
+
+            foreach (var pending in snapshot)
+            {
+                WriteRunningStatus(pending, "compiling", 0.5d, "Unity compilation in progress");
             }
         }
 
@@ -117,6 +126,7 @@ namespace AIBridge.Editor
             try
             {
                 SavePendingUnityCompile(pending);
+                WriteRunningStatus(pending, "queued_for_compilation", 0.15d, "Waiting for Unity compilation to start");
             }
             catch
             {
@@ -176,11 +186,17 @@ namespace AIBridge.Editor
 
             if (EditorApplication.isCompiling)
             {
+                var heartbeatNowUtc = DateTime.UtcNow;
                 lock (UnityCompileLock)
                 {
                     foreach (var pending in PendingUnityCompiles)
                     {
                         pending.CompilationSeen = true;
+                        if (heartbeatNowUtc - pending.LastHeartbeatWriteUtc >= TimeSpan.FromSeconds(1))
+                        {
+                            pending.LastHeartbeatWriteUtc = heartbeatNowUtc;
+                            WriteRunningStatus(pending, "compiling", 0.5d, "Unity compilation in progress");
+                        }
                     }
                 }
 
@@ -460,7 +476,12 @@ namespace AIBridge.Editor
                 result.submittedAtUtc = string.IsNullOrEmpty(result.submittedAtUtc) ? request.submittedAtUtc : result.submittedAtUtc;
                 result.queuedAtUtc = string.IsNullOrEmpty(result.queuedAtUtc) ? existing?.queuedAtUtc : result.queuedAtUtc;
                 result.startedAtUtc = string.IsNullOrEmpty(result.startedAtUtc) ? existing?.startedAtUtc ?? nowUtc : result.startedAtUtc;
-                result.completedAtUtc = string.IsNullOrEmpty(result.completedAtUtc) ? nowUtc : result.completedAtUtc;
+                result.completedAtUtc = CommandStatus.IsTerminal(result.status)
+                    ? (string.IsNullOrEmpty(result.completedAtUtc) ? nowUtc : result.completedAtUtc)
+                    : null;
+                result.phase = string.IsNullOrEmpty(result.phase) ? result.status : result.phase;
+                result.progress = result.progress ?? (CommandStatus.IsTerminal(result.status) ? 1d : 0.5d);
+                result.lastHeartbeatUtc = string.IsNullOrEmpty(result.lastHeartbeatUtc) ? nowUtc : result.lastHeartbeatUtc;
                 result.cancellable = request.cancellable;
                 result.cancellationRequested = existing?.cancellationRequested == true || result.cancellationRequested;
                 result.cancellationReason = string.IsNullOrEmpty(result.cancellationReason) ? existing?.cancellationReason : result.cancellationReason;
@@ -549,6 +570,35 @@ namespace AIBridge.Editor
                 metadata = request.metadata != null ? new Dictionary<string, object>(request.metadata) : null,
                 timeout = request.timeout
             };
+        }
+
+        private static void WriteRunningStatus(PendingUnityCompile pending, string phase, double progress, string message)
+        {
+            if (pending?.Request == null)
+            {
+                return;
+            }
+
+            var status = ReadExistingResult(pending.Request.id) ?? CommandResult.CreateStatus(pending.Request, CommandStatus.Running);
+            status.id = pending.Request.id;
+            status.type = pending.Request.type;
+            status.clientId = pending.Request.clientId;
+            status.sessionId = pending.Request.sessionId;
+            status.batchId = pending.Request.batchId;
+            status.parentId = pending.Request.parentId;
+            status.submittedAtUtc = pending.Request.submittedAtUtc;
+            status.status = CommandStatus.Running;
+            status.success = false;
+            status.phase = phase;
+            status.progress = progress;
+            status.lastHeartbeatUtc = DateTime.UtcNow.ToString("O");
+            status.lastMessage = message;
+            status.queuedAtUtc = string.IsNullOrEmpty(status.queuedAtUtc) ? pending.Request.submittedAtUtc : status.queuedAtUtc;
+            status.startedAtUtc = string.IsNullOrEmpty(status.startedAtUtc) ? DateTime.UtcNow.ToString("O") : status.startedAtUtc;
+            status.cancellable = pending.Request.cancellable;
+            status.metadata = status.metadata ?? (pending.Request.metadata != null ? new Dictionary<string, object>(pending.Request.metadata) : null);
+
+            WriteAsyncResult(pending.Request, status);
         }
 
         private static void LoadPendingUnityCompilesFromDisk()

@@ -20,12 +20,22 @@ namespace AIBridgeCLI.Commands
             ["get"] = new List<ParameterInfo>
             {
                 new ParameterInfo("path", "Path to the GameObject", false),
-                new ParameterInfo("instanceId", "Instance ID of the GameObject", false)
+                new ParameterInfo("instanceId", "Instance ID of the GameObject", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false")
             },
             ["set_position"] = new List<ParameterInfo>
             {
                 new ParameterInfo("path", "Path to the GameObject", false),
                 new ParameterInfo("instanceId", "Instance ID of the GameObject", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false"),
                 new ParameterInfo("x", "X position", true),
                 new ParameterInfo("y", "Y position", true),
                 new ParameterInfo("z", "Z position", true),
@@ -35,6 +45,11 @@ namespace AIBridgeCLI.Commands
             {
                 new ParameterInfo("path", "Path to the GameObject", false),
                 new ParameterInfo("instanceId", "Instance ID of the GameObject", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false"),
                 new ParameterInfo("x", "X rotation (euler)", true),
                 new ParameterInfo("y", "Y rotation (euler)", true),
                 new ParameterInfo("z", "Z rotation (euler)", true),
@@ -44,6 +59,11 @@ namespace AIBridgeCLI.Commands
             {
                 new ParameterInfo("path", "Path to the GameObject", false),
                 new ParameterInfo("instanceId", "Instance ID of the GameObject", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false"),
                 new ParameterInfo("x", "X scale (or uniform scale if only x is provided)", false),
                 new ParameterInfo("y", "Y scale", false),
                 new ParameterInfo("z", "Z scale", false),
@@ -53,6 +73,11 @@ namespace AIBridgeCLI.Commands
             {
                 new ParameterInfo("path", "Path to the GameObject", false),
                 new ParameterInfo("instanceId", "Instance ID of the GameObject", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false"),
                 new ParameterInfo("parentPath", "Path to the parent GameObject", false),
                 new ParameterInfo("parentInstanceId", "Instance ID of the parent", false),
                 new ParameterInfo("worldPositionStays", "Maintain world position", false, "true")
@@ -61,6 +86,11 @@ namespace AIBridgeCLI.Commands
             {
                 new ParameterInfo("path", "Path to the GameObject", false),
                 new ParameterInfo("instanceId", "Instance ID of the GameObject", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false"),
                 new ParameterInfo("targetPath", "Path to the target GameObject", false),
                 new ParameterInfo("targetInstanceId", "Instance ID of the target", false),
                 new ParameterInfo("targetX", "Target X position", false),
@@ -71,6 +101,11 @@ namespace AIBridgeCLI.Commands
             {
                 new ParameterInfo("path", "Path to the GameObject", false),
                 new ParameterInfo("instanceId", "Instance ID of the GameObject", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false"),
                 new ParameterInfo("position", "Reset position", false, "true"),
                 new ParameterInfo("rotation", "Reset rotation", false, "true"),
                 new ParameterInfo("scale", "Reset scale", false, "true")
@@ -79,6 +114,11 @@ namespace AIBridgeCLI.Commands
             {
                 new ParameterInfo("path", "Path to the GameObject", false),
                 new ParameterInfo("instanceId", "Instance ID of the GameObject", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false"),
                 new ParameterInfo("index", "Sibling index", false),
                 new ParameterInfo("first", "Move to first", false),
                 new ParameterInfo("last", "Move to last", false)

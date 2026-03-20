@@ -81,6 +81,23 @@ namespace AIBridgeCLI.Core
                 Console.ResetColor();
                 Console.WriteLine($"Command {result.status ?? "in_progress"}");
 
+                if (!string.IsNullOrEmpty(result.phase))
+                {
+                    Console.WriteLine($"  phase: {result.phase}");
+                }
+                if (result.progress.HasValue)
+                {
+                    Console.WriteLine($"  progress: {result.progress.Value:P0}");
+                }
+                if (!string.IsNullOrEmpty(result.lastMessage))
+                {
+                    Console.WriteLine($"  message: {result.lastMessage}");
+                }
+                if (!string.IsNullOrEmpty(result.lastHeartbeatUtc))
+                {
+                    Console.WriteLine($"  lastHeartbeatUtc: {result.lastHeartbeatUtc}");
+                }
+
                 if (!string.IsNullOrEmpty(result.cancellationReason) || result.cancellationRequested)
                 {
                     Console.WriteLine($"  cancellationRequested: {result.cancellationRequested}");
@@ -100,6 +117,15 @@ namespace AIBridgeCLI.Core
                 Console.ResetColor();
                 Console.WriteLine($"Command {result.status ?? "succeeded"} ({result.executionTime}ms)");
 
+                if (!string.IsNullOrEmpty(result.phase) && !string.Equals(result.phase, result.status, StringComparison.OrdinalIgnoreCase))
+                {
+                    Console.WriteLine($"  phase: {result.phase}");
+                }
+                if (result.progress.HasValue)
+                {
+                    Console.WriteLine($"  progress: {result.progress.Value:P0}");
+                }
+
                 if (result.data != null)
                 {
                     PrintData(result.data, "  ");
@@ -115,6 +141,23 @@ namespace AIBridgeCLI.Core
                 Console.ForegroundColor = result.status == CommandStatus.Cancelled ? ConsoleColor.Yellow : ConsoleColor.Red;
                 Console.WriteLine($"  Error: {result.error}");
                 Console.ResetColor();
+
+                if (!string.IsNullOrEmpty(result.phase))
+                {
+                    Console.WriteLine($"  phase: {result.phase}");
+                }
+                if (result.progress.HasValue)
+                {
+                    Console.WriteLine($"  progress: {result.progress.Value:P0}");
+                }
+                if (!string.IsNullOrEmpty(result.lastMessage))
+                {
+                    Console.WriteLine($"  message: {result.lastMessage}");
+                }
+                if (!string.IsNullOrEmpty(result.lastHeartbeatUtc))
+                {
+                    Console.WriteLine($"  lastHeartbeatUtc: {result.lastHeartbeatUtc}");
+                }
 
                 if (!string.IsNullOrEmpty(result.queuedAtUtc) || !string.IsNullOrEmpty(result.startedAtUtc))
                 {

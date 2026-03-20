@@ -1,4 +1,6 @@
 using System;
+using System.IO;
+using System.Linq;
 using UnityEditor;
 using UnityEditor.Compilation;
 
@@ -38,10 +40,12 @@ namespace AIBridge.Editor
                         return Pause(request);
                     case "get_state":
                         return GetState(request);
+                    case "diagnostics":
+                        return GetDiagnostics(request);
                     case "log":
                         return Log(request);
                     default:
-                        return CommandResult.Failure(request.id, $"Unknown action: {action}. Supported: undo, redo, compile, refresh, play, stop, pause, get_state, log");
+                        return CommandResult.Failure(request.id, $"Unknown action: {action}. Supported: undo, redo, compile, refresh, play, stop, pause, get_state, diagnostics, log");
                 }
             }
             catch (Exception ex)
@@ -190,6 +194,63 @@ namespace AIBridge.Editor
                 isUpdating = EditorApplication.isUpdating,
                 applicationPath = EditorApplication.applicationPath,
                 applicationContentsPath = EditorApplication.applicationContentsPath
+            });
+        }
+
+        private CommandResult GetDiagnostics(CommandRequest request)
+        {
+            var bridgeDirectory = AIBridge.BridgeDirectory;
+            var commandsDir = Path.Combine(bridgeDirectory, "commands");
+            var resultsDir = Path.Combine(bridgeDirectory, "results");
+            var controlDir = Path.Combine(bridgeDirectory, "control");
+
+            var recentResultFiles = Directory.Exists(resultsDir)
+                ? Directory.GetFiles(resultsDir, "*.json")
+                    .Select(path => new FileInfo(path))
+                    .OrderByDescending(info => info.LastWriteTimeUtc)
+                    .Take(5)
+                    .Select(info => (object)new
+                    {
+                        name = info.Name,
+                        lastWriteUtc = info.LastWriteTimeUtc.ToString("O"),
+                        size = info.Length
+                    })
+                    .ToArray()
+                : Array.Empty<object>();
+
+            return CommandResult.Success(request.id, new
+            {
+                isPlaying = EditorApplication.isPlaying,
+                isPaused = EditorApplication.isPaused,
+                isCompiling = EditorApplication.isCompiling,
+                isUpdating = EditorApplication.isUpdating,
+                domainReloadPending = EditorApplication.isCompiling || EditorApplication.isUpdating,
+                watcherBackend = AIBridge.WatcherBackend,
+                bridgeDirectory = bridgeDirectory,
+                directories = new
+                {
+                    commands = new
+                    {
+                        path = commandsDir,
+                        exists = Directory.Exists(commandsDir),
+                        jsonCount = Directory.Exists(commandsDir) ? Directory.GetFiles(commandsDir, "*.json").Length : 0,
+                        errorCount = Directory.Exists(commandsDir) ? Directory.GetFiles(commandsDir, "*.error").Length : 0
+                    },
+                    results = new
+                    {
+                        path = resultsDir,
+                        exists = Directory.Exists(resultsDir),
+                        jsonCount = Directory.Exists(resultsDir) ? Directory.GetFiles(resultsDir, "*.json").Length : 0
+                    },
+                    control = new
+                    {
+                        path = controlDir,
+                        exists = Directory.Exists(controlDir),
+                        jsonCount = Directory.Exists(controlDir) ? Directory.GetFiles(controlDir, "*.json").Length : 0,
+                        errorCount = Directory.Exists(controlDir) ? Directory.GetFiles(controlDir, "*.error").Length : 0
+                    }
+                },
+                recentResults = recentResultFiles
             });
         }
 

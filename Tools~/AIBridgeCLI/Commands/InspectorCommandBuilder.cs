@@ -20,12 +20,22 @@ namespace AIBridgeCLI.Commands
             ["get_components"] = new List<ParameterInfo>
             {
                 new ParameterInfo("path", "Path to the GameObject", false),
-                new ParameterInfo("instanceId", "Instance ID of the GameObject", false)
+                new ParameterInfo("instanceId", "Instance ID of the GameObject", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false")
             },
             ["get_properties"] = new List<ParameterInfo>
             {
                 new ParameterInfo("path", "Path to the GameObject", false),
                 new ParameterInfo("instanceId", "Instance ID of the GameObject", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false"),
                 new ParameterInfo("componentName", "Name of the component", false),
                 new ParameterInfo("componentIndex", "Index of the component", false)
             },
@@ -33,6 +43,11 @@ namespace AIBridgeCLI.Commands
             {
                 new ParameterInfo("path", "Path to the GameObject", false),
                 new ParameterInfo("instanceId", "Instance ID of the GameObject", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false"),
                 new ParameterInfo("componentName", "Name of the component", false),
                 new ParameterInfo("componentIndex", "Index of the component", false),
                 new ParameterInfo("propertyName", "Name of the property to set", true),
@@ -42,12 +57,22 @@ namespace AIBridgeCLI.Commands
             {
                 new ParameterInfo("path", "Path to the GameObject", false),
                 new ParameterInfo("instanceId", "Instance ID of the GameObject", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false"),
                 new ParameterInfo("typeName", "Type name of the component (e.g., BoxCollider, Rigidbody)", true)
             },
             ["remove_component"] = new List<ParameterInfo>
             {
                 new ParameterInfo("path", "Path to the GameObject", false),
                 new ParameterInfo("instanceId", "Instance ID of the GameObject", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false"),
                 new ParameterInfo("componentName", "Name of the component", false),
                 new ParameterInfo("componentIndex", "Index of the component", false),
                 new ParameterInfo("componentInstanceId", "Instance ID of the component", false)

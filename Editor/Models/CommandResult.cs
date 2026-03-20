@@ -74,6 +74,10 @@ namespace AIBridge.Editor
         public string queuedAtUtc;
         public string startedAtUtc;
         public string completedAtUtc;
+        public double? progress;
+        public string phase;
+        public string lastHeartbeatUtc;
+        public string lastMessage;
         public bool cancellable;
         public bool cancellationRequested;
         public string cancellationReason;
@@ -93,6 +97,9 @@ namespace AIBridge.Editor
                 status = CommandStatus.Succeeded,
                 data = data,
                 error = null,
+                progress = 1d,
+                phase = CommandStatus.Succeeded,
+                lastHeartbeatUtc = DateTime.UtcNow.ToString("O"),
                 completedAtUtc = DateTime.UtcNow.ToString("O")
             };
         }
@@ -109,6 +116,9 @@ namespace AIBridge.Editor
                 status = CommandStatus.Failed,
                 data = null,
                 error = error,
+                progress = 1d,
+                phase = CommandStatus.Failed,
+                lastHeartbeatUtc = DateTime.UtcNow.ToString("O"),
                 completedAtUtc = DateTime.UtcNow.ToString("O")
             };
         }
@@ -121,6 +131,9 @@ namespace AIBridge.Editor
                 success = false,
                 status = CommandStatus.Cancelled,
                 error = reason ?? "Command cancelled",
+                progress = 1d,
+                phase = CommandStatus.Cancelled,
+                lastHeartbeatUtc = DateTime.UtcNow.ToString("O"),
                 cancellationRequested = true,
                 cancellationReason = reason,
                 completedAtUtc = DateTime.UtcNow.ToString("O")
@@ -139,6 +152,9 @@ namespace AIBridge.Editor
                 status = CommandStatus.Failed,
                 data = null,
                 error = $"{ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}",
+                progress = 1d,
+                phase = CommandStatus.Failed,
+                lastHeartbeatUtc = DateTime.UtcNow.ToString("O"),
                 completedAtUtc = DateTime.UtcNow.ToString("O")
             };
         }
@@ -156,6 +172,10 @@ namespace AIBridge.Editor
                 batchId = request.batchId,
                 parentId = request.parentId,
                 submittedAtUtc = request.submittedAtUtc,
+                progress = status == CommandStatus.Queued ? 0d : 0.1d,
+                phase = status,
+                lastHeartbeatUtc = DateTime.UtcNow.ToString("O"),
+                lastMessage = status == CommandStatus.Queued ? "Command queued" : "Command started",
                 cancellable = request.cancellable,
                 metadata = request.metadata != null
                     ? new Dictionary<string, object>(request.metadata)

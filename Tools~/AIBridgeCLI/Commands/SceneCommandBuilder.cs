@@ -28,7 +28,7 @@ namespace AIBridgeCLI.Commands
             },
             ["get_hierarchy"] = new List<ParameterInfo>
             {
-                new ParameterInfo("depth", "Max depth to traverse", false),
+                new ParameterInfo("depth", "Max depth to traverse", false, "3"),
                 new ParameterInfo("includeInactive", "Include inactive GameObjects", false, "true")
             },
             ["get_active"] = new List<ParameterInfo>(),
