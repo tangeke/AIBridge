@@ -53,8 +53,14 @@ namespace AIBridge.Editor
                         return GetAssetPath(request);
                     case "load":
                         return LoadAsset(request);
+                    case "get_info":
+                        return GetAssetInfo(request);
+                    case "dependencies":
+                        return GetDependencies(request);
+                    case "create_folder":
+                        return CreateFolder(request);
                     default:
-                        return CommandResult.Failure(request.id, $"Unknown action: {action}. Supported: find, search, import, refresh, get_path, load");
+                        return CommandResult.Failure(request.id, $"Unknown action: {action}. Supported: find, search, import, refresh, get_path, load, get_info, dependencies, create_folder");
                 }
             }
             catch (Exception ex)
@@ -257,6 +263,110 @@ namespace AIBridge.Editor
                 type = asset.GetType().Name,
                 instanceId = asset.GetInstanceID()
             });
+        }
+
+        private CommandResult GetAssetInfo(CommandRequest request)
+        {
+            var assetPath = ResolveAssetPath(request);
+            if (string.IsNullOrEmpty(assetPath))
+            {
+                return CommandResult.Failure(request.id, "Provide 'assetPath' or 'guid'");
+            }
+
+            var asset = AssetDatabase.LoadMainAssetAtPath(assetPath);
+            if (asset == null)
+            {
+                return CommandResult.Failure(request.id, $"Asset not found at path: {assetPath}");
+            }
+
+            var includeDependencies = request.GetParam("includeDependencies", false);
+            var dependencies = includeDependencies
+                ? AssetDatabase.GetDependencies(assetPath, true)
+                : Array.Empty<string>();
+            var labels = AssetDatabase.GetLabels(asset);
+            var subAssets = AssetDatabase.LoadAllAssetRepresentationsAtPath(assetPath);
+
+            return CommandResult.Success(request.id, new
+            {
+                guid = AssetDatabase.AssetPathToGUID(assetPath),
+                path = assetPath,
+                name = asset.name,
+                type = asset.GetType().Name,
+                isMainAsset = AssetDatabase.IsMainAsset(asset),
+                isSubAsset = AssetDatabase.IsSubAsset(asset),
+                labels = labels,
+                subAssetCount = subAssets.Length,
+                dependencyCount = dependencies.Length,
+                dependencies = dependencies
+            });
+        }
+
+        private CommandResult GetDependencies(CommandRequest request)
+        {
+            var assetPath = ResolveAssetPath(request);
+            if (string.IsNullOrEmpty(assetPath))
+            {
+                return CommandResult.Failure(request.id, "Provide 'assetPath' or 'guid'");
+            }
+
+            var recursive = request.GetParam("recursive", true);
+            var dependencies = AssetDatabase.GetDependencies(assetPath, recursive);
+            var results = new List<object>();
+
+            foreach (var dependency in dependencies)
+            {
+                results.Add(new
+                {
+                    path = dependency,
+                    guid = AssetDatabase.AssetPathToGUID(dependency),
+                    type = AssetDatabase.GetMainAssetTypeAtPath(dependency)?.Name ?? "Unknown"
+                });
+            }
+
+            return CommandResult.Success(request.id, new
+            {
+                assetPath = assetPath,
+                recursive = recursive,
+                count = results.Count,
+                dependencies = results
+            });
+        }
+
+        private CommandResult CreateFolder(CommandRequest request)
+        {
+            var parentFolder = request.GetParam<string>("parentFolder");
+            var folderName = request.GetParam<string>("folderName");
+            if (string.IsNullOrEmpty(parentFolder) || string.IsNullOrEmpty(folderName))
+            {
+                return CommandResult.Failure(request.id, "Missing 'parentFolder' or 'folderName' parameter");
+            }
+
+            if (!AssetDatabase.IsValidFolder(parentFolder))
+            {
+                return CommandResult.Failure(request.id, $"Invalid parent folder: {parentFolder}");
+            }
+
+            var guid = AssetDatabase.CreateFolder(parentFolder, folderName);
+            var folderPath = AssetDatabase.GUIDToAssetPath(guid);
+
+            return CommandResult.Success(request.id, new
+            {
+                guid = guid,
+                path = folderPath,
+                created = !string.IsNullOrEmpty(folderPath)
+            });
+        }
+
+        private string ResolveAssetPath(CommandRequest request)
+        {
+            var assetPath = request.GetParam<string>("assetPath", null);
+            if (!string.IsNullOrEmpty(assetPath))
+            {
+                return assetPath;
+            }
+
+            var guid = request.GetParam<string>("guid", null);
+            return string.IsNullOrEmpty(guid) ? null : AssetDatabase.GUIDToAssetPath(guid);
         }
 
         [Serializable]

@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace AIBridgeCLI.Commands
 {
     /// <summary>
-    /// Prefab command builder: instantiate, save, unpack, get_info, get_hierarchy, apply
+    /// Prefab command builder: instantiate, save, unpack, get_info, get_hierarchy, apply, get_overrides, revert
     /// </summary>
     public class PrefabCommandBuilder : BaseCommandBuilder
     {
@@ -12,7 +12,7 @@ namespace AIBridgeCLI.Commands
 
         public override string[] Actions => new[]
         {
-            "instantiate", "save", "unpack", "get_info", "get_hierarchy", "apply"
+            "instantiate", "save", "unpack", "get_info", "get_hierarchy", "apply", "get_overrides", "revert"
         };
 
         protected override Dictionary<string, List<ParameterInfo>> ActionParameters => new Dictionary<string, List<ParameterInfo>>
@@ -47,6 +47,14 @@ namespace AIBridgeCLI.Commands
                 new ParameterInfo("includeComponents", "Include component type names", false, "true")
             },
             ["apply"] = new List<ParameterInfo>
+            {
+                new ParameterInfo("gameObjectPath", "Path to the prefab instance (uses selection if not specified)", false)
+            },
+            ["get_overrides"] = new List<ParameterInfo>
+            {
+                new ParameterInfo("gameObjectPath", "Path to the prefab instance (uses selection if not specified)", false)
+            },
+            ["revert"] = new List<ParameterInfo>
             {
                 new ParameterInfo("gameObjectPath", "Path to the prefab instance (uses selection if not specified)", false)
             }

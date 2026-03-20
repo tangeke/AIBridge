@@ -26,12 +26,27 @@ namespace AIBridge.Editor
                 return CommandResult.Failure(request.id, "'commands' must be a non-empty array");
             }
 
+            var continueOnError = request.GetParam("continueOnError", true);
+            var sharedParams = request.GetParam<object>("sharedParams") as Dictionary<string, object>;
             var results = new List<object>();
             var successCount = 0;
             var failureCount = 0;
+            var cancelled = false;
 
             foreach (var cmdObj in commands)
             {
+                if (CommandExecution.CancellationRequested)
+                {
+                    cancelled = true;
+                    results.Add(new
+                    {
+                        success = false,
+                        status = CommandStatus.Cancelled,
+                        error = CommandExecution.CancellationReason ?? "Batch cancelled"
+                    });
+                    break;
+                }
+
                 try
                 {
                     var cmdDict = cmdObj as Dictionary<string, object>;
@@ -47,50 +62,122 @@ namespace AIBridge.Editor
                         id = $"{request.id}_{results.Count}",
                         type = cmdDict.ContainsKey("type") ? cmdDict["type"]?.ToString() : null,
                         @params = cmdDict.ContainsKey("params")
-                            ? cmdDict["params"] as Dictionary<string, object>
-                            : new Dictionary<string, object>()
+                            ? MergeParams(sharedParams, cmdDict["params"] as Dictionary<string, object>)
+                            : MergeParams(sharedParams, null),
+                        clientId = request.clientId,
+                        sessionId = request.sessionId,
+                        batchId = string.IsNullOrEmpty(request.batchId) ? request.id : request.batchId,
+                        parentId = request.id,
+                        submittedAtUtc = request.submittedAtUtc,
+                        cancellable = request.cancellable,
+                        metadata = request.metadata != null ? new Dictionary<string, object>(request.metadata) : null
                     };
+                    var label = cmdDict.ContainsKey("label") ? cmdDict["label"]?.ToString() : null;
+                    var action = subRequest.GetParam<string>("action", null);
 
                     if (string.IsNullOrEmpty(subRequest.type))
                     {
-                        results.Add(new { success = false, error = "Missing 'type' in command" });
+                        results.Add(new { label = label, success = false, status = CommandStatus.Failed, error = "Missing 'type' in command" });
                         failureCount++;
+                        if (!continueOnError) break;
                         continue;
                     }
 
                     if (!CommandRegistry.TryGetCommand(subRequest.type, out var command))
                     {
-                        results.Add(new { success = false, error = $"Unknown command: {subRequest.type}" });
+                        results.Add(new { label = label, type = subRequest.type, action = action, success = false, status = CommandStatus.Failed, error = $"Unknown command: {subRequest.type}" });
                         failureCount++;
+                        if (!continueOnError) break;
                         continue;
                     }
 
+                    var startedAt = DateTime.UtcNow;
                     var result = command.Execute(subRequest);
+                    var status = result?.status;
+                    if (string.IsNullOrEmpty(status))
+                    {
+                        status = result != null && result.success ? CommandStatus.Succeeded : CommandStatus.Failed;
+                    }
+
                     results.Add(new
                     {
+                        id = subRequest.id,
+                        label = label,
                         type = subRequest.type,
-                        success = result.success,
-                        data = result.data,
-                        error = result.error
+                        action = action,
+                        success = result != null && result.success,
+                        status = status,
+                        startedAtUtc = startedAt.ToString("O"),
+                        data = result?.data,
+                        error = result?.error,
+                        executionTime = result?.executionTime ?? 0
                     });
 
-                    if (result.success) successCount++;
+                    if (result != null && result.success) successCount++;
                     else failureCount++;
+
+                    if ((!continueOnError && (result == null || !result.success)) || status == CommandStatus.Cancelled)
+                    {
+                        if (status == CommandStatus.Cancelled)
+                        {
+                            cancelled = true;
+                        }
+                        break;
+                    }
                 }
                 catch (Exception ex)
                 {
-                    results.Add(new { success = false, error = ex.Message });
+                    results.Add(new { success = false, status = CommandStatus.Failed, error = ex.Message });
                     failureCount++;
+                    if (!continueOnError) break;
                 }
             }
 
-            return CommandResult.Success(request.id, new
+            if (cancelled)
+            {
+                return CommandResult.Cancelled(request.id, CommandExecution.CancellationReason ?? "Batch cancelled")
+                    .WithData(new
+                    {
+                        totalCommands = commands.Count,
+                        processedCommands = results.Count,
+                        successCount = successCount,
+                        failureCount = failureCount,
+                        results = results
+                    });
+            }
+
+            var summary = new
             {
                 totalCommands = commands.Count,
+                processedCommands = results.Count,
                 successCount = successCount,
                 failureCount = failureCount,
+                continueOnError = continueOnError,
                 results = results
-            });
+            };
+
+            return failureCount == 0
+                ? CommandResult.Success(request.id, summary)
+                : CommandResult.Failure(request.id, $"Batch completed with {failureCount} failed command(s)").WithData(summary);
+        }
+
+        private Dictionary<string, object> MergeParams(Dictionary<string, object> sharedParams, Dictionary<string, object> commandParams)
+        {
+            var merged = sharedParams != null
+                ? new Dictionary<string, object>(sharedParams)
+                : new Dictionary<string, object>();
+
+            if (commandParams == null)
+            {
+                return merged;
+            }
+
+            foreach (var entry in commandParams)
+            {
+                merged[entry.Key] = entry.Value;
+            }
+
+            return merged;
         }
     }
 }

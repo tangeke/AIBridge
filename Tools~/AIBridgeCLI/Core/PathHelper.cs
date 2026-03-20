@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text.RegularExpressions;
 
 namespace AIBridgeCLI.Core
 {
@@ -9,6 +10,7 @@ namespace AIBridgeCLI.Core
     public static class PathHelper
     {
         private static string _exchangeDir;
+        private static readonly string SessionId = $"session_{Guid.NewGuid():N}".Substring(0, 24);
 
         /// <summary>
         /// Get the Exchange directory path (where commands and results are stored)
@@ -78,6 +80,14 @@ namespace AIBridgeCLI.Core
         }
 
         /// <summary>
+        /// Get the control directory path
+        /// </summary>
+        public static string GetControlDirectory()
+        {
+            return Path.Combine(GetExchangeDirectory(), "control");
+        }
+
+        /// <summary>
         /// Get the screenshots directory path
         /// </summary>
         public static string GetScreenshotsDirectory()
@@ -92,6 +102,7 @@ namespace AIBridgeCLI.Core
         {
             var commandsDir = GetCommandsDirectory();
             var resultsDir = GetResultsDirectory();
+            var controlDir = GetControlDirectory();
 
             if (!Directory.Exists(commandsDir))
             {
@@ -102,6 +113,11 @@ namespace AIBridgeCLI.Core
             {
                 Directory.CreateDirectory(resultsDir);
             }
+
+            if (!Directory.Exists(controlDir))
+            {
+                Directory.CreateDirectory(controlDir);
+            }
         }
 
         /// <summary>
@@ -110,6 +126,33 @@ namespace AIBridgeCLI.Core
         public static string GenerateCommandId()
         {
             return $"cmd_{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}_{Guid.NewGuid():N}".Substring(0, 32);
+        }
+
+        public static string GetDefaultClientId()
+        {
+            var configured = Environment.GetEnvironmentVariable("AIBRIDGE_CLIENT_ID");
+            if (!string.IsNullOrWhiteSpace(configured))
+            {
+                return SanitizeToken(configured);
+            }
+
+            var raw = $"{Environment.UserName}_{Environment.MachineName}_cli";
+            return SanitizeToken(raw);
+        }
+
+        public static string GetDefaultSessionId()
+        {
+            return SessionId;
+        }
+
+        private static string SanitizeToken(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return "unknown";
+            }
+
+            return Regex.Replace(value.Trim(), @"[^a-zA-Z0-9_\-\.]", "_");
         }
     }
 }

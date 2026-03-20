@@ -28,6 +28,8 @@ namespace AIBridge.Runtime
     /// </summary>
     public class AIBridgeRuntime : MonoBehaviour
     {
+        private static readonly TimeSpan PollingFallbackInterval = TimeSpan.FromSeconds(1);
+
         /// <summary>
         /// Singleton instance
         /// </summary>
@@ -68,6 +70,13 @@ namespace AIBridge.Runtime
 
         // Timing
         private float _lastPollTime;
+        private DateTime _lastFallbackScanUtc = DateTime.MinValue;
+
+        // File watching
+        private readonly object _pendingLock = new object();
+        private readonly HashSet<string> _pendingCommandFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private FileSystemWatcher _commandsWatcher;
+        private bool _watcherInitialized;
 
         private void Awake()
         {
@@ -87,6 +96,7 @@ namespace AIBridge.Runtime
         {
             if (Instance == this)
             {
+                DisposeWatcher();
                 Instance = null;
                 LogDebug("Destroyed");
             }
@@ -187,6 +197,8 @@ namespace AIBridge.Runtime
                 Debug.LogError($"[AIBridgeRuntime] Failed to create directories: {e.Message}");
             }
 
+            InitializeWatcher();
+            QueueExistingCommandFiles();
             LogDebug($"Initialized - Commands: {_commandsPath}");
             LogDebug($"Initialized - Results: {_resultsPath}");
         }
@@ -198,20 +210,15 @@ namespace AIBridge.Runtime
                 return;
             }
 
-            string[] files;
-            try
-            {
-                files = Directory.GetFiles(_commandsPath, "*.json");
-            }
-            catch
-            {
-                return;
-            }
-
-            foreach (var file in files)
+            foreach (var file in DrainPendingFiles())
             {
                 try
                 {
+                    if (!File.Exists(file) || !IsProtocolJsonFile(file))
+                    {
+                        continue;
+                    }
+
                     var json = File.ReadAllText(file);
                     var cmd = JsonConvert.DeserializeObject<AIBridgeRuntimeCommand>(json);
 
@@ -235,6 +242,13 @@ namespace AIBridge.Runtime
                         // Ignore deletion errors
                     }
                 }
+            }
+
+            var nowUtc = DateTime.UtcNow;
+            if (!_watcherInitialized || nowUtc - _lastFallbackScanUtc >= PollingFallbackInterval)
+            {
+                QueueExistingCommandFiles();
+                _lastFallbackScanUtc = nowUtc;
             }
         }
 
@@ -299,7 +313,7 @@ namespace AIBridge.Runtime
                     NullValueHandling = NullValueHandling.Ignore,
                     ReferenceLoopHandling = ReferenceLoopHandling.Ignore
                 });
-                File.WriteAllText(filePath, json);
+                WriteTextAtomically(filePath, json);
                 LogDebug($"Wrote result: {fileName}");
             }
             catch (Exception e)
@@ -314,6 +328,129 @@ namespace AIBridge.Runtime
             {
                 Debug.Log($"[AIBridgeRuntime] {message}");
             }
+        }
+
+        private void InitializeWatcher()
+        {
+            try
+            {
+                _commandsWatcher = new FileSystemWatcher(_commandsPath, "*.json")
+                {
+                    IncludeSubdirectories = false,
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.CreationTime
+                };
+
+                FileSystemEventHandler onChange = (_, e) => QueueCommandFile(e.FullPath);
+                RenamedEventHandler onRename = (_, e) => QueueCommandFile(e.FullPath);
+
+                _commandsWatcher.Created += onChange;
+                _commandsWatcher.Changed += onChange;
+                _commandsWatcher.Renamed += onRename;
+                _commandsWatcher.EnableRaisingEvents = true;
+                _watcherInitialized = true;
+            }
+            catch (Exception e)
+            {
+                _watcherInitialized = false;
+                Debug.LogWarning($"[AIBridgeRuntime] FileSystemWatcher unavailable, using polling fallback only: {e.Message}");
+            }
+        }
+
+        private void QueueExistingCommandFiles()
+        {
+            if (!Directory.Exists(_commandsPath))
+            {
+                return;
+            }
+
+            try
+            {
+                foreach (var file in Directory.GetFiles(_commandsPath, "*.json"))
+                {
+                    QueueCommandFile(file);
+                }
+            }
+            catch
+            {
+                // Ignore fallback enumeration errors.
+            }
+        }
+
+        private void QueueCommandFile(string filePath)
+        {
+            if (!IsProtocolJsonFile(filePath))
+            {
+                return;
+            }
+
+            lock (_pendingLock)
+            {
+                _pendingCommandFiles.Add(filePath);
+            }
+        }
+
+        private List<string> DrainPendingFiles()
+        {
+            lock (_pendingLock)
+            {
+                var files = new List<string>(_pendingCommandFiles);
+                _pendingCommandFiles.Clear();
+                return files;
+            }
+        }
+
+        private static bool IsProtocolJsonFile(string filePath)
+        {
+            return filePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+                   && !filePath.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)
+                   && filePath.IndexOf(".tmp.", StringComparison.OrdinalIgnoreCase) < 0;
+        }
+
+        private static void WriteTextAtomically(string filePath, string contents)
+        {
+            var tempPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
+            File.WriteAllText(tempPath, contents);
+
+            try
+            {
+                if (File.Exists(filePath))
+                {
+                    File.Replace(tempPath, filePath, null, true);
+                }
+                else
+                {
+                    File.Move(tempPath, filePath);
+                }
+            }
+            catch
+            {
+                if (File.Exists(filePath))
+                {
+                    File.Delete(filePath);
+                }
+
+                File.Move(tempPath, filePath);
+            }
+        }
+
+        private void DisposeWatcher()
+        {
+            if (_commandsWatcher == null)
+            {
+                return;
+            }
+
+            try
+            {
+                _commandsWatcher.EnableRaisingEvents = false;
+                _commandsWatcher.Dispose();
+            }
+            catch
+            {
+                // Ignore dispose errors.
+            }
+
+            _commandsWatcher = null;
         }
 
         private void IndexHandler(IAIBridgeHandler handler)

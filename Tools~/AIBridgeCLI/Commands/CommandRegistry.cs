@@ -87,10 +87,12 @@ namespace AIBridgeCLI.Commands
             sb.AppendLine("Commands:");
 
             var maxLen = _commands.Keys.Max(k => k.Length);
-            maxLen = Math.Max(maxLen, "focus".Length); // Include focus command
+            maxLen = Math.Max(maxLen, "focus".Length);
+            maxLen = Math.Max(maxLen, "command".Length);
 
             // Add focus command (CLI-only)
             sb.AppendLine($"  {"focus".PadRight(maxLen + 2)} Bring Unity Editor window to foreground (CLI-only, no Unity needed)");
+            sb.AppendLine($"  {"command".PadRight(maxLen + 2)} Query status, wait, or cancel an existing command (CLI-only)");
 
             foreach (var cmd in _commands.Values.OrderBy(c => c.Type))
             {
@@ -99,18 +101,21 @@ namespace AIBridgeCLI.Commands
 
             sb.AppendLine();
             sb.AppendLine("Global Options:");
-            sb.AppendLine("  --timeout <ms>     Timeout in milliseconds (default: 5000)");
+            sb.AppendLine("  --timeout <ms>     Timeout in milliseconds (default: 30000)");
             sb.AppendLine("  --no-wait          Don't wait for result, return command ID immediately");
             sb.AppendLine("  --raw              Output raw JSON (single line)");
             sb.AppendLine("  --quiet            Quiet mode, minimal output");
             sb.AppendLine("  --json <json>      Pass complex parameters as JSON string");
             sb.AppendLine("  --stdin            Read parameters from stdin (JSON format)");
+            sb.AppendLine("  --client-id <id>   Override client identifier for multi-client metadata");
+            sb.AppendLine("  --session-id <id>  Override session identifier");
             sb.AppendLine("  --help             Show help");
             sb.AppendLine();
             sb.AppendLine("Examples:");
             sb.AppendLine("  AIBridgeCLI editor log --message \"Hello World\"");
             sb.AppendLine("  AIBridgeCLI gameobject create --name \"MyCube\" --primitiveType Cube");
             sb.AppendLine("  AIBridgeCLI transform set_position --path \"Player\" --x 1 --y 2 --z 3");
+            sb.AppendLine("  AIBridgeCLI command status --id cmd_xxx");
             sb.AppendLine("  AIBridgeCLI --help");
             sb.AppendLine("  AIBridgeCLI editor --help");
             sb.AppendLine("  AIBridgeCLI editor log --help");

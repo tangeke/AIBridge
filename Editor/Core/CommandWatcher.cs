@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using Newtonsoft.Json;
@@ -10,7 +11,7 @@ namespace AIBridge.Editor
     /// <summary>
     /// Watches the commands directory and processes incoming commands
     /// </summary>
-    public class CommandWatcher
+    public class CommandWatcher : IDisposable
     {
         /// <summary>
         /// Timeout for stale command/result files (10 minutes)
@@ -18,20 +19,41 @@ namespace AIBridge.Editor
         private static readonly TimeSpan StaleFileTimeout = TimeSpan.FromMinutes(10);
         private static readonly TimeSpan CleanupInterval = TimeSpan.FromMinutes(1);
         private static readonly TimeSpan ScreenshotCleanupInterval = TimeSpan.FromHours(1);
+        private static readonly TimeSpan PollingFallbackInterval = TimeSpan.FromSeconds(1);
 
         private readonly string _commandsDir;
         private readonly string _resultsDir;
+        private readonly string _controlDir;
         private readonly CommandQueue _queue;
+        private readonly object _pendingLock = new object();
+        private readonly HashSet<string> _pendingCommandFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _pendingControlFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> _cancellationReasons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> _queuedAtUtc = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private FileSystemWatcher _commandsWatcher;
+        private FileSystemWatcher _controlWatcher;
+        private bool _watcherInitialized;
         private DateTime _lastCleanupTimeUtc = DateTime.MinValue;
         private DateTime _lastScreenshotCleanupTimeUtc = DateTime.MinValue;
+        private DateTime _lastFallbackScanUtc = DateTime.MinValue;
 
         public CommandWatcher(string baseDir)
         {
             _commandsDir = Path.Combine(baseDir, "commands");
             _resultsDir = Path.Combine(baseDir, "results");
+            _controlDir = Path.Combine(baseDir, "control");
             _queue = new CommandQueue();
 
             EnsureDirectoriesExist();
+            InitializeWatchers();
+            QueueExistingFilesForProcessing();
+        }
+
+        public void Dispose()
+        {
+            DisposeWatcher(_commandsWatcher);
+            DisposeWatcher(_controlWatcher);
+            _watcherInitialized = false;
         }
 
         /// <summary>
@@ -44,78 +66,54 @@ namespace AIBridge.Editor
                 return;
             }
 
-            string[] files;
-            try
+            ProcessPendingControlFiles();
+            ProcessPendingCommandFiles();
+
+            var nowUtc = DateTime.UtcNow;
+            if (!_watcherInitialized || nowUtc - _lastFallbackScanUtc >= PollingFallbackInterval)
             {
-                files = Directory.GetFiles(_commandsDir, "*.json");
-            }
-            catch (Exception ex)
-            {
-                AIBridgeLogger.LogError($"Failed to scan commands directory: {ex.Message}");
-                return;
-            }
+                QueueFilesFromDirectory(_controlDir, _pendingControlFiles, "*.json");
+                QueueFilesFromDirectory(_commandsDir, _pendingCommandFiles, "*.json");
+                _lastFallbackScanUtc = nowUtc;
 
-            foreach (var file in files)
-            {
-                try
-                {
-                    // Check if file is stale (older than timeout)
-                    var fileInfo = new FileInfo(file);
-                    var fileAge = DateTime.UtcNow - fileInfo.LastWriteTimeUtc;
-                    if (fileAge > StaleFileTimeout)
-                    {
-                        AIBridgeLogger.LogWarning($"Cleaning up stale command file: {Path.GetFileName(file)} (age: {fileAge.TotalMinutes:F1} minutes)");
-                        File.Delete(file);
-                        continue;
-                    }
-
-                    var json = File.ReadAllText(file, System.Text.Encoding.UTF8);
-
-                    // Use Newtonsoft.Json for proper Dictionary support
-                    var jObject = JObject.Parse(json);
-                    var request = new CommandRequest
-                    {
-                        id = jObject["id"]?.ToString(),
-                        type = jObject["type"]?.ToString(),
-                        @params = new System.Collections.Generic.Dictionary<string, object>()
-                    };
-
-                    // Parse params
-                    var paramsObj = jObject["params"] as JObject;
-                    if (paramsObj != null)
-                    {
-                        foreach (var prop in paramsObj.Properties())
-                        {
-                            request.@params[prop.Name] = ConvertJTokenToObject(prop.Value);
-                        }
-                    }
-
-                    if (request != null && !string.IsNullOrEmpty(request.id))
-                    {
-                        if (_queue.Enqueue(request))
-                        {
-                            AIBridgeLogger.LogDebug($"Enqueued command: {request.id} ({request.type})");
-                            // Delete the command file after reading
-                            File.Delete(file);
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    AIBridgeLogger.LogError($"Failed to parse command file {file}: {ex.Message}");
-                    // Move failed file to prevent repeated errors
-                    try
-                    {
-                        File.Move(file, file + ".error");
-                    }
-                    catch
-                    {
-                        // Ignore
-                    }
-                }
+                ProcessPendingControlFiles();
+                ProcessPendingCommandFiles();
             }
 
             RunMaintenanceIfNeeded();
+        }
+
+        private void InitializeWatchers()
+        {
+            try
+            {
+                _commandsWatcher = CreateWatcher(_commandsDir, path => QueuePendingFile(_pendingCommandFiles, path));
+                _controlWatcher = CreateWatcher(_controlDir, path => QueuePendingFile(_pendingControlFiles, path));
+                _watcherInitialized = _commandsWatcher != null && _controlWatcher != null;
+            }
+            catch (Exception ex)
+            {
+                _watcherInitialized = false;
+                AIBridgeLogger.LogWarning($"FileSystemWatcher unavailable, falling back to polling only: {ex.Message}");
+            }
+        }
+
+        private FileSystemWatcher CreateWatcher(string directory, Action<string> onFileReady)
+        {
+            var watcher = new FileSystemWatcher(directory, "*.json")
+            {
+                IncludeSubdirectories = false,
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.CreationTime
+            };
+
+            FileSystemEventHandler onChange = (_, e) => onFileReady(e.FullPath);
+            RenamedEventHandler onRename = (_, e) => onFileReady(e.FullPath);
+
+            watcher.Created += onChange;
+            watcher.Changed += onChange;
+            watcher.Renamed += onRename;
+            watcher.EnableRaisingEvents = true;
+            return watcher;
         }
 
         private void RunMaintenanceIfNeeded()
@@ -132,6 +130,89 @@ namespace AIBridge.Editor
             {
                 ScreenshotCacheManager.CleanupOldScreenshots();
                 _lastScreenshotCleanupTimeUtc = nowUtc;
+            }
+        }
+
+        private void ProcessPendingCommandFiles()
+        {
+            foreach (var file in DrainPendingFiles(_pendingCommandFiles))
+            {
+                if (!File.Exists(file) || !IsProtocolJsonFile(file))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var fileInfo = new FileInfo(file);
+                    var fileAge = DateTime.UtcNow - fileInfo.LastWriteTimeUtc;
+                    if (fileAge > StaleFileTimeout)
+                    {
+                        AIBridgeLogger.LogWarning($"Cleaning up stale command file: {Path.GetFileName(file)} (age: {fileAge.TotalMinutes:F1} minutes)");
+                        File.Delete(file);
+                        continue;
+                    }
+
+                    var request = ParseCommandRequest(file);
+                    if (request == null || string.IsNullOrEmpty(request.id))
+                    {
+                        throw new InvalidDataException("Command request is missing an id.");
+                    }
+
+                    if (_queue.Enqueue(request))
+                    {
+                        _queuedAtUtc[request.id] = DateTime.UtcNow.ToString("O");
+                        var queued = CommandResult.CreateStatus(request, CommandStatus.Queued);
+                        queued.queuedAtUtc = _queuedAtUtc[request.id];
+                        queued.cancellationRequested = IsCancellationRequested(request.id);
+                        queued.cancellationReason = GetCancellationReason(request.id);
+                        WriteResult(queued);
+                        AIBridgeLogger.LogDebug($"Enqueued command: {request.id} ({request.type})");
+                    }
+
+                    File.Delete(file);
+                }
+                catch (Exception ex)
+                {
+                    AIBridgeLogger.LogError($"Failed to parse command file {file}: {ex.Message}");
+                    TryMoveToErrorFile(file);
+                }
+            }
+        }
+
+        private void ProcessPendingControlFiles()
+        {
+            foreach (var file in DrainPendingFiles(_pendingControlFiles))
+            {
+                if (!File.Exists(file) || !IsProtocolJsonFile(file))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var json = File.ReadAllText(file, System.Text.Encoding.UTF8);
+                    var control = JsonConvert.DeserializeObject<CommandControlRequest>(json);
+                    if (control == null || string.IsNullOrEmpty(control.commandId))
+                    {
+                        throw new InvalidDataException("Control request is missing commandId.");
+                    }
+
+                    if (string.Equals(control.action, "cancel", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _cancellationReasons[control.commandId] = string.IsNullOrWhiteSpace(control.reason)
+                            ? "Cancellation requested"
+                            : control.reason;
+                        MarkCancellationRequested(control.commandId, _cancellationReasons[control.commandId]);
+                    }
+
+                    File.Delete(file);
+                }
+                catch (Exception ex)
+                {
+                    AIBridgeLogger.LogError($"Failed to parse control file {file}: {ex.Message}");
+                    TryMoveToErrorFile(file);
+                }
             }
         }
 
@@ -185,6 +266,28 @@ namespace AIBridge.Editor
                     AIBridgeLogger.LogError($"Failed to cleanup stale error files: {ex.Message}");
                 }
             }
+
+            if (Directory.Exists(_controlDir))
+            {
+                try
+                {
+                    var errorFiles = Directory.GetFiles(_controlDir, "*.error");
+                    foreach (var file in errorFiles)
+                    {
+                        var fileInfo = new FileInfo(file);
+                        var fileAge = DateTime.UtcNow - fileInfo.LastWriteTimeUtc;
+                        if (fileAge > StaleFileTimeout)
+                        {
+                            File.Delete(file);
+                            AIBridgeLogger.LogDebug($"Cleaned up stale control error file: {Path.GetFileName(file)}");
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    AIBridgeLogger.LogError($"Failed to cleanup stale control error files: {ex.Message}");
+                }
+            }
         }
 
         /// <summary>
@@ -198,6 +301,13 @@ namespace AIBridge.Editor
                 return false;
             }
 
+            if (IsCancellationRequested(request.id))
+            {
+                WriteResult(CreateCancelledResult(request));
+                CleanupTracking(request.id);
+                return true;
+            }
+
             var stopwatch = Stopwatch.StartNew();
             CommandResult result;
 
@@ -209,6 +319,20 @@ namespace AIBridge.Editor
                 }
                 else
                 {
+                    var running = CommandResult.CreateStatus(request, CommandStatus.Running);
+                    running.queuedAtUtc = GetQueuedAtUtc(request.id);
+                    running.startedAtUtc = DateTime.UtcNow.ToString("O");
+                    running.cancellationRequested = IsCancellationRequested(request.id);
+                    running.cancellationReason = GetCancellationReason(request.id);
+                    WriteResult(running);
+
+                    CommandExecution.SetCurrent(new CommandExecutionContext
+                    {
+                        Request = request,
+                        IsCancellationRequested = () => IsCancellationRequested(request.id),
+                        GetCancellationReason = () => GetCancellationReason(request.id)
+                    });
+
                     result = command.Execute(request);
 
                     // If result is null, the command handles its own result writing (async commands)
@@ -217,8 +341,6 @@ namespace AIBridge.Editor
                         AIBridgeLogger.LogDebug($"Command {request.id} ({request.type}) started async processing");
                         return true;
                     }
-
-                    result.id = request.id;
 
                     // Refresh AssetDatabase if command requires it
                     if (command.RequiresRefresh)
@@ -231,12 +353,16 @@ namespace AIBridge.Editor
             {
                 result = CommandResult.FromException(request.id, ex);
             }
+            finally
+            {
+                CommandExecution.Clear();
+            }
 
             stopwatch.Stop();
-            result.executionTime = stopwatch.ElapsedMilliseconds;
-
+            CompleteResult(request, result, stopwatch.ElapsedMilliseconds);
             WriteResult(result);
-            AIBridgeLogger.LogDebug($"Processed command {request.id} in {result.executionTime}ms, success={result.success}");
+            CleanupTracking(request.id);
+            AIBridgeLogger.LogDebug($"Processed command {request.id} in {result.executionTime}ms, status={result.status}, success={result.success}");
 
             return true;
         }
@@ -258,7 +384,7 @@ namespace AIBridge.Editor
                     NullValueHandling = NullValueHandling.Ignore,
                     ReferenceLoopHandling = ReferenceLoopHandling.Ignore
                 });
-                File.WriteAllText(filePath, json, System.Text.Encoding.UTF8);
+                WriteTextAtomically(filePath, json);
             }
             catch (Exception ex)
             {
@@ -283,6 +409,11 @@ namespace AIBridge.Editor
                     Directory.CreateDirectory(_resultsDir);
                 }
 
+                if (!Directory.Exists(_controlDir))
+                {
+                    Directory.CreateDirectory(_controlDir);
+                }
+
                 // Create .gitignore if not exists
                 var gitignorePath = Path.Combine(Path.GetDirectoryName(_commandsDir), ".gitignore");
                 if (!File.Exists(gitignorePath))
@@ -296,26 +427,297 @@ namespace AIBridge.Editor
             }
         }
 
+        private void MarkCancellationRequested(string commandId, string reason)
+        {
+            var result = ReadResult(commandId);
+            if (result == null || CommandStatus.IsTerminal(result.status))
+            {
+                return;
+            }
+
+            result.cancellationRequested = true;
+            result.cancellationReason = reason;
+            WriteResult(result);
+        }
+
+        private CommandRequest ParseCommandRequest(string file)
+        {
+            var json = File.ReadAllText(file, System.Text.Encoding.UTF8);
+            var jObject = JObject.Parse(json);
+            var request = new CommandRequest
+            {
+                id = jObject["id"]?.ToString(),
+                type = jObject["type"]?.ToString(),
+                clientId = jObject["clientId"]?.ToString(),
+                sessionId = jObject["sessionId"]?.ToString(),
+                batchId = jObject["batchId"]?.ToString(),
+                parentId = jObject["parentId"]?.ToString(),
+                submittedAtUtc = jObject["submittedAtUtc"]?.ToString(),
+                cancellable = jObject["cancellable"]?.Value<bool?>() ?? true,
+                timeout = jObject["timeout"]?.Value<int?>() ?? 60000,
+                @params = new Dictionary<string, object>(),
+                metadata = ParseDictionary(jObject["metadata"] as JObject)
+            };
+
+            var paramsObj = jObject["params"] as JObject;
+            if (paramsObj != null)
+            {
+                foreach (var prop in paramsObj.Properties())
+                {
+                    request.@params[prop.Name] = ConvertJTokenToObject(prop.Value);
+                }
+            }
+
+            return request;
+        }
+
+        private void CompleteResult(CommandRequest request, CommandResult result, long executionTimeMs)
+        {
+            result.id = request.id;
+            result.type = string.IsNullOrEmpty(result.type) ? request.type : result.type;
+            result.clientId = string.IsNullOrEmpty(result.clientId) ? request.clientId : result.clientId;
+            result.sessionId = string.IsNullOrEmpty(result.sessionId) ? request.sessionId : result.sessionId;
+            result.batchId = string.IsNullOrEmpty(result.batchId) ? request.batchId : result.batchId;
+            result.parentId = string.IsNullOrEmpty(result.parentId) ? request.parentId : result.parentId;
+            result.submittedAtUtc = string.IsNullOrEmpty(result.submittedAtUtc) ? request.submittedAtUtc : result.submittedAtUtc;
+            result.queuedAtUtc = string.IsNullOrEmpty(result.queuedAtUtc) ? GetQueuedAtUtc(request.id) : result.queuedAtUtc;
+            result.startedAtUtc = string.IsNullOrEmpty(result.startedAtUtc) ? DateTime.UtcNow.ToString("O") : result.startedAtUtc;
+            result.completedAtUtc = string.IsNullOrEmpty(result.completedAtUtc) ? DateTime.UtcNow.ToString("O") : result.completedAtUtc;
+            result.executionTime = executionTimeMs;
+            result.cancellable = request.cancellable;
+            result.cancellationRequested = result.cancellationRequested || IsCancellationRequested(request.id);
+            result.cancellationReason = string.IsNullOrEmpty(result.cancellationReason) ? GetCancellationReason(request.id) : result.cancellationReason;
+            result.metadata = result.metadata ?? (request.metadata != null ? new Dictionary<string, object>(request.metadata) : null);
+
+            if (string.IsNullOrEmpty(result.status) || result.status == CommandStatus.Created)
+            {
+                result.status = result.success ? CommandStatus.Succeeded : CommandStatus.Failed;
+            }
+        }
+
+        private CommandResult CreateCancelledResult(CommandRequest request)
+        {
+            var result = CommandResult.Cancelled(request.id, GetCancellationReason(request.id));
+            result.type = request.type;
+            result.clientId = request.clientId;
+            result.sessionId = request.sessionId;
+            result.batchId = request.batchId;
+            result.parentId = request.parentId;
+            result.submittedAtUtc = request.submittedAtUtc;
+            result.queuedAtUtc = GetQueuedAtUtc(request.id);
+            result.cancellable = request.cancellable;
+            result.metadata = request.metadata != null ? new Dictionary<string, object>(request.metadata) : null;
+            return result;
+        }
+
+        private CommandResult ReadResult(string commandId)
+        {
+            var filePath = Path.Combine(_resultsDir, $"{commandId}.json");
+            if (!File.Exists(filePath))
+            {
+                return null;
+            }
+
+            try
+            {
+                return JsonConvert.DeserializeObject<CommandResult>(File.ReadAllText(filePath, System.Text.Encoding.UTF8));
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private void QueueExistingFilesForProcessing()
+        {
+            QueueFilesFromDirectory(_controlDir, _pendingControlFiles, "*.json");
+            QueueFilesFromDirectory(_commandsDir, _pendingCommandFiles, "*.json");
+        }
+
+        private void QueueFilesFromDirectory(string directory, HashSet<string> target, string searchPattern)
+        {
+            if (!Directory.Exists(directory))
+            {
+                return;
+            }
+
+            try
+            {
+                foreach (var file in Directory.GetFiles(directory, searchPattern))
+                {
+                    QueuePendingFile(target, file);
+                }
+            }
+            catch (Exception ex)
+            {
+                AIBridgeLogger.LogWarning($"Failed to enumerate {directory}: {ex.Message}");
+            }
+        }
+
+        private void QueuePendingFile(HashSet<string> target, string filePath)
+        {
+            if (!IsProtocolJsonFile(filePath))
+            {
+                return;
+            }
+
+            lock (_pendingLock)
+            {
+                target.Add(filePath);
+            }
+        }
+
+        private List<string> DrainPendingFiles(HashSet<string> source)
+        {
+            lock (_pendingLock)
+            {
+                var files = new List<string>(source);
+                source.Clear();
+                return files;
+            }
+        }
+
+        private bool IsCancellationRequested(string commandId)
+        {
+            return !string.IsNullOrEmpty(commandId) && _cancellationReasons.ContainsKey(commandId);
+        }
+
+        private string GetCancellationReason(string commandId)
+        {
+            return commandId != null && _cancellationReasons.TryGetValue(commandId, out var reason) ? reason : null;
+        }
+
+        private string GetQueuedAtUtc(string commandId)
+        {
+            return commandId != null && _queuedAtUtc.TryGetValue(commandId, out var value) ? value : null;
+        }
+
+        private void CleanupTracking(string commandId)
+        {
+            if (string.IsNullOrEmpty(commandId))
+            {
+                return;
+            }
+
+            _cancellationReasons.Remove(commandId);
+            _queuedAtUtc.Remove(commandId);
+        }
+
+        private void TryMoveToErrorFile(string file)
+        {
+            try
+            {
+                if (!File.Exists(file))
+                {
+                    return;
+                }
+
+                var errorPath = file + ".error";
+                if (File.Exists(errorPath))
+                {
+                    File.Delete(errorPath);
+                }
+                File.Move(file, errorPath);
+            }
+            catch
+            {
+                // Ignore secondary cleanup failures.
+            }
+        }
+
+        private static bool IsProtocolJsonFile(string filePath)
+        {
+            return filePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+                   && !filePath.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)
+                   && filePath.IndexOf(".tmp.", StringComparison.OrdinalIgnoreCase) < 0;
+        }
+
+        private static void DisposeWatcher(FileSystemWatcher watcher)
+        {
+            if (watcher == null)
+            {
+                return;
+            }
+
+            try
+            {
+                watcher.EnableRaisingEvents = false;
+                watcher.Dispose();
+            }
+            catch
+            {
+                // Ignore watcher disposal issues.
+            }
+        }
+
+        private static void WriteTextAtomically(string filePath, string contents)
+        {
+            var tempPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
+            File.WriteAllText(tempPath, contents, System.Text.Encoding.UTF8);
+
+            try
+            {
+                if (File.Exists(filePath))
+                {
+                    File.Replace(tempPath, filePath, null, true);
+                }
+                else
+                {
+                    File.Move(tempPath, filePath);
+                }
+            }
+            catch
+            {
+                if (File.Exists(filePath))
+                {
+                    File.Delete(filePath);
+                }
+
+                File.Move(tempPath, filePath);
+            }
+        }
+
+        private static Dictionary<string, object> ParseDictionary(JObject obj)
+        {
+            if (obj == null)
+            {
+                return null;
+            }
+
+            var dict = new Dictionary<string, object>();
+            foreach (var prop in obj.Properties())
+            {
+                dict[prop.Name] = ConvertStaticJTokenToObject(prop.Value);
+            }
+
+            return dict;
+        }
+
         /// <summary>
         /// Convert JToken to appropriate .NET object
         /// </summary>
         private object ConvertJTokenToObject(JToken token)
         {
+            return ConvertStaticJTokenToObject(token);
+        }
+
+        private static object ConvertStaticJTokenToObject(JToken token)
+        {
             switch (token.Type)
             {
                 case JTokenType.Object:
-                    var dict = new System.Collections.Generic.Dictionary<string, object>();
+                    var dict = new Dictionary<string, object>();
                     foreach (var prop in ((JObject)token).Properties())
                     {
-                        dict[prop.Name] = ConvertJTokenToObject(prop.Value);
+                        dict[prop.Name] = ConvertStaticJTokenToObject(prop.Value);
                     }
                     return dict;
 
                 case JTokenType.Array:
-                    var list = new System.Collections.Generic.List<object>();
+                    var list = new List<object>();
                     foreach (var item in (JArray)token)
                     {
-                        list.Add(ConvertJTokenToObject(item));
+                        list.Add(ConvertStaticJTokenToObject(item));
                     }
                     return list;
 

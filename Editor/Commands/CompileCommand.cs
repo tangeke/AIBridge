@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Text;
-using System.Text.RegularExpressions;
+using AIBridge.Shared;
+using Newtonsoft.Json;
 using UnityEditor;
 using UnityEditor.Compilation;
 using UnityEngine;
@@ -16,13 +16,28 @@ namespace AIBridge.Editor
     /// </summary>
     public class CompileCommand : ICommand
     {
+        private static readonly object UnityCompileLock = new object();
+        private static readonly List<PendingUnityCompile> PendingUnityCompiles = new List<PendingUnityCompile>();
+        private static readonly TimeSpan UnityCompileStartGrace = TimeSpan.FromSeconds(1);
+        private static bool _unityCompileHooksRegistered;
+        private static bool _unityCompileRequested;
+
         public string Type => "compile";
         public bool RequiresRefresh => false;
 
-        // Regex to parse MSBuild error format: path(line,column): error CS0001: message
-        private static readonly Regex MsBuildErrorRegex = new Regex(
-            @"^\s*(?<file>.+?)\((?<line>\d+),(?<column>\d+)\):\s*(?<type>error|warning)\s+(?<code>\w+):\s*(?<message>.+)$",
-            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private sealed class PendingUnityCompile
+        {
+            public CommandRequest Request;
+            public bool IncludeDetails;
+            public bool CompilationSeen;
+            public DateTime RequestedAtUtc;
+        }
+
+        public CompileCommand()
+        {
+            EnsureUnityCompileHooks();
+            LoadPendingUnityCompilesFromDisk();
+        }
 
         public CommandResult Execute(CommandRequest request)
         {
@@ -30,8 +45,10 @@ namespace AIBridge.Editor
 
             try
             {
-                switch (action.ToLower())
+                switch (action.ToLowerInvariant())
                 {
+                    case "unity":
+                        return RunUnityCompilation(request);
                     case "start":
                         return StartCompilation(request);
                     case "status":
@@ -39,12 +56,192 @@ namespace AIBridge.Editor
                     case "dotnet":
                         return RunDotnetBuild(request);
                     default:
-                        return CommandResult.Failure(request.id, $"Unknown action: {action}. Supported: start, status, dotnet");
+                        return CommandResult.Failure(request.id, $"Unknown action: {action}. Supported: unity, start, status, dotnet");
                 }
             }
             catch (Exception ex)
             {
                 return CommandResult.FromException(request.id, ex);
+            }
+        }
+
+        private static void EnsureUnityCompileHooks()
+        {
+            if (_unityCompileHooksRegistered)
+            {
+                return;
+            }
+
+            EditorApplication.update -= PollPendingUnityCompiles;
+            EditorApplication.update += PollPendingUnityCompiles;
+            CompilationPipeline.compilationStarted -= OnUnityCompilationStarted;
+            CompilationPipeline.compilationStarted += OnUnityCompilationStarted;
+            _unityCompileHooksRegistered = true;
+        }
+
+        private static void OnUnityCompilationStarted(object context)
+        {
+            lock (UnityCompileLock)
+            {
+                foreach (var pending in PendingUnityCompiles)
+                {
+                    pending.CompilationSeen = true;
+                }
+            }
+        }
+
+        private CommandResult RunUnityCompilation(CommandRequest request)
+        {
+            EnsureUnityCompileHooks();
+
+            var pending = new PendingUnityCompile
+            {
+                Request = CloneRequest(request),
+                IncludeDetails = request.GetParam("includeDetails", true),
+                CompilationSeen = EditorApplication.isCompiling,
+                RequestedAtUtc = DateTime.UtcNow
+            };
+
+            var shouldRequestCompilation = false;
+
+            lock (UnityCompileLock)
+            {
+                PendingUnityCompiles.Add(pending);
+                if (!_unityCompileRequested && !EditorApplication.isCompiling)
+                {
+                    _unityCompileRequested = true;
+                    shouldRequestCompilation = true;
+                }
+            }
+
+            try
+            {
+                SavePendingUnityCompile(pending);
+            }
+            catch
+            {
+                lock (UnityCompileLock)
+                {
+                    PendingUnityCompiles.Remove(pending);
+                    if (PendingUnityCompiles.Count == 0)
+                    {
+                        _unityCompileRequested = false;
+                    }
+                }
+
+                throw;
+            }
+
+            if (shouldRequestCompilation)
+            {
+                try
+                {
+                    CompilationTracker.Reset();
+                    CompilationTracker.StartTracking();
+                    CompilationPipeline.RequestScriptCompilation();
+                }
+                catch
+                {
+                    lock (UnityCompileLock)
+                    {
+                        PendingUnityCompiles.Remove(pending);
+                        if (PendingUnityCompiles.Count == 0)
+                        {
+                            _unityCompileRequested = false;
+                        }
+                    }
+                    DeletePendingUnityCompile(pending.Request.id);
+
+                    throw;
+                }
+            }
+
+            return null;
+        }
+
+        private static void PollPendingUnityCompiles()
+        {
+            PendingUnityCompile[] snapshot;
+
+            lock (UnityCompileLock)
+            {
+                if (PendingUnityCompiles.Count == 0)
+                {
+                    _unityCompileRequested = false;
+                    return;
+                }
+
+                snapshot = PendingUnityCompiles.ToArray();
+            }
+
+            if (EditorApplication.isCompiling)
+            {
+                lock (UnityCompileLock)
+                {
+                    foreach (var pending in PendingUnityCompiles)
+                    {
+                        pending.CompilationSeen = true;
+                    }
+                }
+
+                return;
+            }
+
+            var nowUtc = DateTime.UtcNow;
+            var completed = new List<PendingUnityCompile>();
+            var trackerResult = CompilationTracker.GetResult();
+
+            foreach (var pending in snapshot)
+            {
+                if (pending.CompilationSeen)
+                {
+                    completed.Add(pending);
+                    continue;
+                }
+
+                if (nowUtc - pending.RequestedAtUtc >= UnityCompileStartGrace)
+                {
+                    completed.Add(pending);
+                }
+            }
+
+            if (completed.Count == 0)
+            {
+                return;
+            }
+
+            lock (UnityCompileLock)
+            {
+                foreach (var pending in completed)
+                {
+                    PendingUnityCompiles.Remove(pending);
+                }
+
+                if (PendingUnityCompiles.Count == 0)
+                {
+                    _unityCompileRequested = false;
+                }
+            }
+
+            foreach (var pending in completed)
+            {
+                try
+                {
+                    var result = pending.CompilationSeen
+                        ? CreateUnityCompilationResult(pending.Request, trackerResult, pending.IncludeDetails)
+                        : CreateUnityIdleResult(pending.Request, pending.IncludeDetails);
+                    if (WriteAsyncResult(pending.Request, result))
+                    {
+                        DeletePendingUnityCompile(pending.Request.id);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (WriteAsyncResult(pending.Request, CommandResult.FromException(pending.Request.id, ex)))
+                    {
+                        DeletePendingUnityCompile(pending.Request.id);
+                    }
+                }
             }
         }
 
@@ -64,11 +261,8 @@ namespace AIBridge.Editor
                 });
             }
 
-            // Reset tracker and start fresh
             CompilationTracker.Reset();
             CompilationTracker.StartTracking();
-
-            // Request compilation
             CompilationPipeline.RequestScriptCompilation();
 
             return CommandResult.Success(request.id, new
@@ -86,26 +280,8 @@ namespace AIBridge.Editor
         {
             var result = CompilationTracker.GetResult();
             var isCompiling = EditorApplication.isCompiling;
+            var statusStr = ToCompilationStatus(result.status);
 
-            // Convert status to string
-            string statusStr;
-            switch (result.status)
-            {
-                case CompilationTracker.CompilationStatus.Compiling:
-                    statusStr = "compiling";
-                    break;
-                case CompilationTracker.CompilationStatus.Success:
-                    statusStr = "success";
-                    break;
-                case CompilationTracker.CompilationStatus.Failed:
-                    statusStr = "failed";
-                    break;
-                default:
-                    statusStr = "idle";
-                    break;
-            }
-
-            // If currently compiling, return minimal status
             if (isCompiling)
             {
                 return CommandResult.Success(request.id, new
@@ -116,35 +292,7 @@ namespace AIBridge.Editor
                 });
             }
 
-            // Return full result
-            var includeDetails = request.GetParam("includeDetails", true);
-
-            if (includeDetails)
-            {
-                return CommandResult.Success(request.id, new
-                {
-                    action = "status",
-                    status = statusStr,
-                    isCompiling = false,
-                    errorCount = result.errorCount,
-                    warningCount = result.warningCount,
-                    duration = result.durationSeconds,
-                    errors = ConvertErrors(result.errors),
-                    warnings = ConvertErrors(result.warnings)
-                });
-            }
-            else
-            {
-                return CommandResult.Success(request.id, new
-                {
-                    action = "status",
-                    status = statusStr,
-                    isCompiling = false,
-                    errorCount = result.errorCount,
-                    warningCount = result.warningCount,
-                    duration = result.durationSeconds
-                });
-            }
+            return CommandResult.Success(request.id, BuildCompilationPayload("status", statusStr, result, request.GetParam("includeDetails", true)));
         }
 
         /// <summary>
@@ -158,167 +306,376 @@ namespace AIBridge.Editor
             var timeoutMs = request.GetParam("timeout", 120000);
 
             var projectRoot = Path.GetDirectoryName(Application.dataPath);
-            var resolvedSolution = ResolveSolutionPath(projectRoot, solution);
-            if (!resolvedSolution.Success)
+            var shared = SharedDotnetBuildRunner.Execute(new SharedDotnetBuildOptions
             {
-                return CommandResult.Failure(request.id, resolvedSolution.Error);
+                Solution = solution,
+                Configuration = configuration,
+                Verbosity = verbosity,
+                TimeoutMs = timeoutMs,
+                EnableFilter = false,
+                HideWarnings = false,
+                SearchDirectories = new[] { projectRoot }
+            });
+
+            if (!shared.Success && !string.IsNullOrEmpty(shared.Error) && shared.SolutionPath == null)
+            {
+                return CommandResult.Failure(request.id, shared.Error);
             }
 
-            var stopwatch = Stopwatch.StartNew();
-            var errors = new List<object>();
-            var warnings = new List<object>();
-            var outputBuilder = new StringBuilder();
+            return shared.Success
+                ? CommandResult.Success(request.id, new
+                {
+                    action = "dotnet",
+                    solution = Path.GetFileName(shared.SolutionPath),
+                    solutionPath = shared.SolutionPath,
+                    configuration,
+                    exitCode = shared.ExitCode,
+                    success = true,
+                    errorCount = shared.Errors.Count,
+                    warningCount = shared.Warnings.Count,
+                    duration = shared.Duration,
+                    errors = ConvertMessages(shared.Errors),
+                    warnings = ConvertMessages(shared.Warnings),
+                    output = shared.RawOutput
+                })
+                : CommandResult.Failure(request.id, shared.Error ?? $"dotnet build failed with {shared.Errors.Count} error(s)")
+                    .WithData(new
+                    {
+                        action = "dotnet",
+                        solution = Path.GetFileName(shared.SolutionPath),
+                        solutionPath = shared.SolutionPath,
+                        configuration,
+                        exitCode = shared.ExitCode,
+                        success = false,
+                        errorCount = shared.Errors.Count,
+                        warningCount = shared.Warnings.Count,
+                        duration = shared.Duration,
+                        errors = ConvertMessages(shared.Errors),
+                        warnings = ConvertMessages(shared.Warnings),
+                        output = shared.RawOutput
+                    });
+        }
+
+        private static CommandResult CreateUnityCompilationResult(CommandRequest request, CompilationTracker.CompilationResult compilationResult, bool includeDetails)
+        {
+            var payload = BuildCompilationPayload("unity", ToCompilationStatus(compilationResult.status), compilationResult, includeDetails);
+            var success = compilationResult.errorCount == 0;
+            var result = success
+                ? CommandResult.Success(request.id, payload)
+                : CommandResult.Failure(request.id, $"Unity compilation failed with {compilationResult.errorCount} error(s)").WithData(payload);
+
+            result.executionTime = (long)Math.Round(Math.Max(0, compilationResult.durationSeconds) * 1000d);
+            return result;
+        }
+
+        private static CommandResult CreateUnityIdleResult(CommandRequest request, bool includeDetails)
+        {
+            object payload;
+            if (includeDetails)
+            {
+                payload = new
+                {
+                    action = "unity",
+                    status = "idle",
+                    isCompiling = false,
+                    errorCount = 0,
+                    warningCount = 0,
+                    duration = 0d,
+                    errors = new List<object>(),
+                    warnings = new List<object>()
+                };
+            }
+            else
+            {
+                payload = new
+                {
+                    action = "unity",
+                    status = "idle",
+                    isCompiling = false,
+                    errorCount = 0,
+                    warningCount = 0,
+                    duration = 0d
+                };
+            }
+
+            return CommandResult.Success(request.id, payload);
+        }
+
+        private static object BuildCompilationPayload(string action, string status, CompilationTracker.CompilationResult compilationResult, bool includeDetails)
+        {
+            if (includeDetails)
+            {
+                return new
+                {
+                    action,
+                    status,
+                    isCompiling = false,
+                    errorCount = compilationResult.errorCount,
+                    warningCount = compilationResult.warningCount,
+                    duration = compilationResult.durationSeconds,
+                    errors = ConvertErrors(compilationResult.errors),
+                    warnings = ConvertErrors(compilationResult.warnings)
+                };
+            }
+
+            return new
+            {
+                action,
+                status,
+                isCompiling = false,
+                errorCount = compilationResult.errorCount,
+                warningCount = compilationResult.warningCount,
+                duration = compilationResult.durationSeconds
+            };
+        }
+
+        private static string ToCompilationStatus(CompilationTracker.CompilationStatus status)
+        {
+            switch (status)
+            {
+                case CompilationTracker.CompilationStatus.Compiling:
+                    return "compiling";
+                case CompilationTracker.CompilationStatus.Success:
+                    return "success";
+                case CompilationTracker.CompilationStatus.Failed:
+                    return "failed";
+                default:
+                    return "idle";
+            }
+        }
+
+        private static bool WriteAsyncResult(CommandRequest request, CommandResult result)
+        {
+            try
+            {
+                var existing = ReadExistingResult(request.id);
+                var nowUtc = DateTime.UtcNow.ToString("O");
+
+                result.id = request.id;
+                result.type = string.IsNullOrEmpty(result.type) ? request.type : result.type;
+                result.clientId = string.IsNullOrEmpty(result.clientId) ? request.clientId : result.clientId;
+                result.sessionId = string.IsNullOrEmpty(result.sessionId) ? request.sessionId : result.sessionId;
+                result.batchId = string.IsNullOrEmpty(result.batchId) ? request.batchId : result.batchId;
+                result.parentId = string.IsNullOrEmpty(result.parentId) ? request.parentId : result.parentId;
+                result.submittedAtUtc = string.IsNullOrEmpty(result.submittedAtUtc) ? request.submittedAtUtc : result.submittedAtUtc;
+                result.queuedAtUtc = string.IsNullOrEmpty(result.queuedAtUtc) ? existing?.queuedAtUtc : result.queuedAtUtc;
+                result.startedAtUtc = string.IsNullOrEmpty(result.startedAtUtc) ? existing?.startedAtUtc ?? nowUtc : result.startedAtUtc;
+                result.completedAtUtc = string.IsNullOrEmpty(result.completedAtUtc) ? nowUtc : result.completedAtUtc;
+                result.cancellable = request.cancellable;
+                result.cancellationRequested = existing?.cancellationRequested == true || result.cancellationRequested;
+                result.cancellationReason = string.IsNullOrEmpty(result.cancellationReason) ? existing?.cancellationReason : result.cancellationReason;
+                result.metadata = result.metadata ?? (request.metadata != null ? new Dictionary<string, object>(request.metadata) : existing?.metadata);
+
+                var resultsDir = Path.Combine(AIBridge.BridgeDirectory, "results");
+                if (!Directory.Exists(resultsDir))
+                {
+                    Directory.CreateDirectory(resultsDir);
+                }
+
+                var filePath = Path.Combine(resultsDir, $"{request.id}.json");
+                var json = JsonConvert.SerializeObject(result, Formatting.Indented, new JsonSerializerSettings
+                {
+                    NullValueHandling = NullValueHandling.Ignore,
+                    ReferenceLoopHandling = ReferenceLoopHandling.Ignore
+                });
+                WriteTextAtomically(filePath, json);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                AIBridgeLogger.LogError($"Failed to write async compile result for {request.id}: {ex.Message}");
+                return false;
+            }
+        }
+
+        private static CommandResult ReadExistingResult(string commandId)
+        {
+            try
+            {
+                var path = Path.Combine(AIBridge.BridgeDirectory, "results", $"{commandId}.json");
+                if (!File.Exists(path))
+                {
+                    return null;
+                }
+
+                return JsonConvert.DeserializeObject<CommandResult>(File.ReadAllText(path, Encoding.UTF8));
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static void WriteTextAtomically(string filePath, string contents)
+        {
+            var tempPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
+            File.WriteAllText(tempPath, contents, Encoding.UTF8);
 
             try
             {
-                var startInfo = new ProcessStartInfo
+                if (File.Exists(filePath))
                 {
-                    FileName = "dotnet",
-                    Arguments = $"build \"{resolvedSolution.SolutionPath}\" --configuration {configuration} --verbosity {verbosity} --no-incremental",
-                    WorkingDirectory = projectRoot,
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true,
-                    StandardOutputEncoding = Encoding.UTF8,
-                    StandardErrorEncoding = Encoding.UTF8
-                };
-
-                using (var process = new Process())
+                    File.Replace(tempPath, filePath, null, true);
+                }
+                else
                 {
-                    process.StartInfo = startInfo;
+                    File.Move(tempPath, filePath);
+                }
+            }
+            catch
+            {
+                if (File.Exists(filePath))
+                {
+                    File.Delete(filePath);
+                }
 
-                    process.OutputDataReceived += (sender, e) =>
+                File.Move(tempPath, filePath);
+            }
+        }
+
+        private static CommandRequest CloneRequest(CommandRequest request)
+        {
+            return new CommandRequest
+            {
+                id = request.id,
+                type = request.type,
+                @params = request.@params != null ? new Dictionary<string, object>(request.@params) : new Dictionary<string, object>(),
+                clientId = request.clientId,
+                sessionId = request.sessionId,
+                batchId = request.batchId,
+                parentId = request.parentId,
+                submittedAtUtc = request.submittedAtUtc,
+                cancellable = request.cancellable,
+                metadata = request.metadata != null ? new Dictionary<string, object>(request.metadata) : null,
+                timeout = request.timeout
+            };
+        }
+
+        private static void LoadPendingUnityCompilesFromDisk()
+        {
+            var pendingDir = GetPendingUnityCompileDirectory();
+            if (string.IsNullOrEmpty(pendingDir) || !Directory.Exists(pendingDir))
+            {
+                return;
+            }
+
+            try
+            {
+                foreach (var file in Directory.GetFiles(pendingDir, "*.json"))
+                {
+                    PendingUnityCompile pending;
+                    try
                     {
-                        if (!string.IsNullOrEmpty(e.Data))
-                        {
-                            outputBuilder.AppendLine(e.Data);
-                            ParseMsBuildOutput(e.Data, errors, warnings);
-                        }
-                    };
-
-                    process.ErrorDataReceived += (sender, e) =>
+                        pending = JsonConvert.DeserializeObject<PendingUnityCompile>(File.ReadAllText(file, Encoding.UTF8));
+                    }
+                    catch
                     {
-                        if (!string.IsNullOrEmpty(e.Data))
-                        {
-                            outputBuilder.AppendLine(e.Data);
-                            ParseMsBuildOutput(e.Data, errors, warnings);
-                        }
-                    };
-
-                    process.Start();
-                    process.BeginOutputReadLine();
-                    process.BeginErrorReadLine();
-
-                    var completed = process.WaitForExit(timeoutMs);
-                    stopwatch.Stop();
-
-                    if (!completed)
-                    {
-                        try
-                        {
-                            process.Kill();
-                        }
-                        catch
-                        {
-                            // Ignore kill errors
-                        }
-
-                        return CommandResult.Failure(request.id, $"Build timed out after {timeoutMs}ms");
+                        continue;
                     }
 
-                    var exitCode = process.ExitCode;
-                    var success = exitCode == 0;
-
-                    return CommandResult.Success(request.id, new
+                    if (pending?.Request == null || string.IsNullOrEmpty(pending.Request.id))
                     {
-                        action = "dotnet",
-                        solution = Path.GetFileName(resolvedSolution.SolutionPath),
-                        solutionPath = resolvedSolution.SolutionPath,
-                        configuration = configuration,
-                        exitCode = exitCode,
-                        success = success,
-                        errorCount = errors.Count,
-                        warningCount = warnings.Count,
-                        duration = stopwatch.Elapsed.TotalSeconds,
-                        errors = errors,
-                        warnings = warnings,
-                        output = outputBuilder.ToString()
-                    });
+                        continue;
+                    }
+
+                    lock (UnityCompileLock)
+                    {
+                        if (PendingUnityCompiles.Exists(existing => existing.Request != null && existing.Request.id == pending.Request.id))
+                        {
+                            continue;
+                        }
+
+                        PendingUnityCompiles.Add(pending);
+                        _unityCompileRequested = true;
+                    }
                 }
             }
             catch (Exception ex)
             {
-                stopwatch.Stop();
-                return CommandResult.Failure(request.id, $"Failed to run dotnet build: {ex.Message}");
+                AIBridgeLogger.LogWarning($"Failed to restore pending compile commands: {ex.Message}");
             }
         }
 
-        private SolutionPathResolution ResolveSolutionPath(string projectRoot, string requestedSolution)
+        private static void SavePendingUnityCompile(PendingUnityCompile pending)
         {
-            if (!string.IsNullOrWhiteSpace(requestedSolution))
+            var pendingDir = GetPendingUnityCompileDirectory();
+            if (string.IsNullOrEmpty(pendingDir))
             {
-                var explicitPath = Path.GetFullPath(Path.Combine(projectRoot, requestedSolution));
-                return File.Exists(explicitPath)
-                    ? SolutionPathResolution.CreateSuccess(explicitPath)
-                    : SolutionPathResolution.CreateFailure($"Solution file not found: {explicitPath}");
+                return;
             }
 
-            var solutionFiles = Directory.GetFiles(projectRoot, "*.sln", SearchOption.TopDirectoryOnly);
-            if (solutionFiles.Length == 0)
+            Directory.CreateDirectory(pendingDir);
+            var filePath = GetPendingUnityCompilePath(pending.Request.id);
+            var json = JsonConvert.SerializeObject(pending, Formatting.Indented, new JsonSerializerSettings
             {
-                return SolutionPathResolution.CreateFailure("No solution file found in the Unity project root. Use --solution <path> to specify one.");
-            }
+                NullValueHandling = NullValueHandling.Ignore
+            });
+            WriteTextAtomically(filePath, json);
+        }
 
-            if (solutionFiles.Length == 1)
+        private static void DeletePendingUnityCompile(string commandId)
+        {
+            try
             {
-                return SolutionPathResolution.CreateSuccess(solutionFiles[0]);
-            }
-
-            foreach (var candidate in solutionFiles)
-            {
-                if (Path.GetFileName(candidate).Equals("Assembly-CSharp.sln", StringComparison.OrdinalIgnoreCase))
+                var filePath = GetPendingUnityCompilePath(commandId);
+                if (!string.IsNullOrEmpty(filePath) && File.Exists(filePath))
                 {
-                    return SolutionPathResolution.CreateSuccess(candidate);
+                    File.Delete(filePath);
                 }
             }
+            catch
+            {
+                // Ignore cleanup failures.
+            }
+        }
 
-            var candidates = string.Join(", ", Array.ConvertAll(solutionFiles, Path.GetFileName));
-            return SolutionPathResolution.CreateFailure($"Multiple solution files found in the Unity project root: {candidates}. Use --solution <path> to choose one.");
+        private static string GetPendingUnityCompileDirectory()
+        {
+            if (string.IsNullOrEmpty(AIBridge.BridgeDirectory))
+            {
+                return null;
+            }
+
+            return Path.Combine(AIBridge.BridgeDirectory, "control", "compile-pending");
+        }
+
+        private static string GetPendingUnityCompilePath(string commandId)
+        {
+            if (string.IsNullOrEmpty(commandId))
+            {
+                return null;
+            }
+
+            var directory = GetPendingUnityCompileDirectory();
+            return string.IsNullOrEmpty(directory) ? null : Path.Combine(directory, $"{commandId}.json");
         }
 
         /// <summary>
         /// Parse MSBuild output line for errors/warnings
         /// </summary>
-        private void ParseMsBuildOutput(string line, List<object> errors, List<object> warnings)
+        private static List<object> ConvertMessages(List<SharedBuildMessage> messages)
         {
-            var match = MsBuildErrorRegex.Match(line);
-            if (match.Success)
+            var results = new List<object>();
+            foreach (var message in messages)
             {
-                var errorInfo = new
+                results.Add(new
                 {
-                    file = match.Groups["file"].Value,
-                    line = int.Parse(match.Groups["line"].Value),
-                    column = int.Parse(match.Groups["column"].Value),
-                    code = match.Groups["code"].Value,
-                    message = match.Groups["message"].Value
-                };
-
-                if (match.Groups["type"].Value.Equals("error", StringComparison.OrdinalIgnoreCase))
-                {
-                    errors.Add(errorInfo);
-                }
-                else
-                {
-                    warnings.Add(errorInfo);
-                }
+                    file = message.File,
+                    line = message.Line,
+                    column = message.Column,
+                    code = message.Code,
+                    message = message.Message,
+                    project = message.Project
+                });
             }
+
+            return results;
         }
 
         /// <summary>
         /// Convert CompilerError list to anonymous objects for JSON serialization
         /// </summary>
-        private List<object> ConvertErrors(List<CompilationTracker.CompilerError> errorList)
+        private static List<object> ConvertErrors(List<CompilationTracker.CompilerError> errorList)
         {
             var result = new List<object>();
             if (errorList == null)
@@ -340,31 +697,6 @@ namespace AIBridge.Editor
             }
 
             return result;
-        }
-
-        private sealed class SolutionPathResolution
-        {
-            public bool Success { get; private set; }
-            public string SolutionPath { get; private set; }
-            public string Error { get; private set; }
-
-            public static SolutionPathResolution CreateSuccess(string solutionPath)
-            {
-                return new SolutionPathResolution
-                {
-                    Success = true,
-                    SolutionPath = solutionPath
-                };
-            }
-
-            public static SolutionPathResolution CreateFailure(string error)
-            {
-                return new SolutionPathResolution
-                {
-                    Success = false,
-                    Error = error
-                };
-            }
         }
     }
 }

@@ -10,7 +10,7 @@ namespace AIBridgeCLI
 {
     class Program
     {
-        private const int DEFAULT_TIMEOUT = 5000;
+        private const int DEFAULT_TIMEOUT = 30000;
         private const int MULTI_COMMAND_TIMEOUT = 30000;
 
         static int Main(string[] args)
@@ -45,6 +45,8 @@ namespace AIBridgeCLI
             var quiet = parsed.GetBool("quiet");
             var help = parsed.GetBool("help");
             var stdin = parsed.GetBool("stdin");
+            var clientId = parsed.GetString("client-id");
+            var sessionId = parsed.GetString("session-id");
 
             var outputMode = quiet ? OutputMode.Quiet : (raw ? OutputMode.Raw : OutputMode.Pretty);
 
@@ -90,6 +92,12 @@ namespace AIBridgeCLI
                 return focusResult.Success ? 0 : 1;
             }
 
+            // Handle command utility (status, wait, cancel)
+            if (parsed.CommandType.Equals("command", StringComparison.OrdinalIgnoreCase))
+            {
+                return HandleCommandUtility(parsed, outputMode, timeout, clientId, sessionId);
+            }
+
             // Handle compile dotnet command (CLI-only, no Unity communication needed)
             if (parsed.CommandType.Equals("compile", StringComparison.OrdinalIgnoreCase)
                 && parsed.Action?.Equals("dotnet", StringComparison.OrdinalIgnoreCase) == true)
@@ -101,7 +109,7 @@ namespace AIBridgeCLI
             if (parsed.CommandType.Equals("compile", StringComparison.OrdinalIgnoreCase)
                 && parsed.Action?.Equals("unity", StringComparison.OrdinalIgnoreCase) == true)
             {
-                return HandleUnityCompile(parsed, outputMode);
+                return HandleUnityCompile(parsed, outputMode, noWait, clientId, sessionId);
             }
 
             // Get command builder
@@ -164,7 +172,7 @@ namespace AIBridgeCLI
             }
 
             // Send command
-            var sender = new CommandSender(timeout);
+            var sender = new CommandSender(timeout, clientId: clientId, sessionId: sessionId);
 
             if (noWait)
             {
@@ -283,6 +291,11 @@ namespace AIBridgeCLI
                 }
                 return defaultValue;
             }
+
+            public string GetString(string key)
+            {
+                return Options.TryGetValue(key, out var value) ? value : null;
+            }
         }
 
         /// <summary>
@@ -346,7 +359,7 @@ namespace AIBridgeCLI
 
             // Use longer timeout for multi commands
             var actualTimeout = timeout == DEFAULT_TIMEOUT ? MULTI_COMMAND_TIMEOUT : timeout;
-            var sender = new CommandSender(actualTimeout);
+            var sender = new CommandSender(actualTimeout, clientId: parsed.GetString("client-id"), sessionId: parsed.GetString("session-id"));
 
             if (noWait)
             {
@@ -521,142 +534,182 @@ Options:
             return result.Success ? 0 : 1;
         }
 
+        static int HandleCommandUtility(ParsedArgs parsed, OutputMode outputMode, int timeout, string clientId, string sessionId)
+        {
+            var action = parsed.Action;
+            if (parsed.GetBool("help") || string.IsNullOrEmpty(action))
+            {
+                Console.WriteLine(GetCommandUtilityHelp());
+                return 0;
+            }
+
+            var commandId = parsed.GetString("id");
+            if (string.IsNullOrWhiteSpace(commandId))
+            {
+                OutputFormatter.PrintError("Missing required parameter: --id");
+                Console.WriteLine();
+                Console.WriteLine(GetCommandUtilityHelp());
+                return 1;
+            }
+
+            var sender = new CommandSender(timeout, clientId: clientId, sessionId: sessionId);
+
+            switch (action.ToLowerInvariant())
+            {
+                case "status":
+                    {
+                        var result = sender.GetStatus(commandId);
+                        if (result == null)
+                        {
+                            OutputFormatter.PrintError($"No command or status found for ID: {commandId}");
+                            return 1;
+                        }
+
+                        OutputFormatter.PrintResult(result, outputMode);
+                        return CommandStatus.IsTerminal(result.status) && !result.success ? 1 : 0;
+                    }
+                case "wait":
+                    {
+                        var result = sender.WaitForCommand(commandId);
+                        OutputFormatter.PrintResult(result, outputMode);
+                        return result.success ? 0 : 1;
+                    }
+                case "cancel":
+                    {
+                        sender.RequestCancellation(commandId, parsed.GetString("reason"));
+                        var response = new CommandResult
+                        {
+                            id = commandId,
+                            success = true,
+                            status = CommandStatus.Running,
+                            data = new
+                            {
+                                cancellationRequested = true,
+                                reason = parsed.GetString("reason")
+                            }
+                        };
+                        OutputFormatter.PrintResult(response, outputMode);
+                        return 0;
+                    }
+                default:
+                    OutputFormatter.PrintError($"Unknown command utility action: {action}");
+                    Console.WriteLine();
+                    Console.WriteLine(GetCommandUtilityHelp());
+                    return 1;
+            }
+        }
+
+        static string GetCommandUtilityHelp()
+        {
+            return @"AIBridgeCLI command - Query or control an existing command
+
+Usage:
+  AIBridgeCLI command status --id <commandId> [options]
+  AIBridgeCLI command wait --id <commandId> [--timeout <ms>] [options]
+  AIBridgeCLI command cancel --id <commandId> [--reason <text>] [options]
+
+Options:
+  --id <commandId>      Command identifier to inspect or cancel
+  --reason <text>       Optional cancellation reason
+  --timeout <ms>        Wait timeout for `wait` (default: global timeout)
+  --raw                 Output raw JSON
+  --quiet               Quiet mode
+";
+        }
+
         /// <summary>
-        /// Handle Unity internal compilation - requires Unity Editor running.
-        /// Sends compile start command and polls status until compilation completes.
+        /// Handle Unity internal compilation as a normal long-running command.
+        /// This keeps --no-wait and command status/wait on the same command ID.
         /// </summary>
-        static int HandleUnityCompile(ParsedArgs parsed, OutputMode outputMode)
+        static int HandleUnityCompile(ParsedArgs parsed, OutputMode outputMode, bool noWait, string clientId, string sessionId)
         {
             var compileTimeout = parsed.Options.TryGetValue("timeout", out var t) && int.TryParse(t, out var tVal) ? tVal : 120000;
-            var pollInterval = parsed.Options.TryGetValue("poll-interval", out var p) && int.TryParse(p, out var pVal) ? pVal : 500;
-            var commandTimeout = 10000; // Timeout for individual command communication
+            var sender = new CommandSender(compileTimeout, clientId: clientId, sessionId: sessionId);
+            var request = new CommandRequest
+            {
+                id = PathHelper.GenerateCommandId(),
+                type = "compile",
+                cancellable = false,
+                @params = new Dictionary<string, object>
+                {
+                    { "action", "unity" },
+                    { "includeDetails", true }
+                }
+            };
+
+            if (noWait)
+            {
+                var commandId = sender.SendCommandNoWait(request);
+                if (outputMode == OutputMode.Pretty)
+                {
+                    OutputFormatter.PrintInfo($"Unity compile command sent with ID: {commandId}");
+                }
+                else
+                {
+                    Console.WriteLine(JsonConvert.SerializeObject(new
+                    {
+                        id = commandId,
+                        status = "sent",
+                        type = "compile",
+                        action = "unity"
+                    }));
+                }
+
+                return 0;
+            }
 
             if (outputMode == OutputMode.Pretty)
             {
                 OutputFormatter.PrintInfo("Starting Unity compilation...");
             }
 
-            var sender = new CommandSender(commandTimeout);
-            var startTime = DateTime.Now;
+            var result = sender.SendCommand(request);
+            return PrintUnityCompileCommandResult(result, outputMode);
+        }
 
-            // Step 1: Send compile start command
-            var startRequest = new CommandRequest
+        static int PrintUnityCompileCommandResult(CommandResult result, OutputMode outputMode)
+        {
+            var payload = result.data as Newtonsoft.Json.Linq.JObject;
+            if (payload == null)
             {
-                id = PathHelper.GenerateCommandId(),
-                type = "compile",
-                @params = new Dictionary<string, object> { { "action", "start" } }
-            };
-
-            var startResult = sender.SendCommand(startRequest);
-            if (!startResult.success)
-            {
-                OutputUnityCompileResult(outputMode, false, "failed", 0, 0, 0,
-                    new List<object>(), new List<object>(),
-                    startResult.error ?? "Failed to start compilation. Make sure Unity Editor is running.");
-                return 1;
+                OutputUnityCompileResult(
+                    outputMode,
+                    result.success,
+                    result.success ? "success" : "failed",
+                    0,
+                    0,
+                    0,
+                    new List<object>(),
+                    new List<object>(),
+                    result.error);
+                return result.success ? 0 : 1;
             }
 
-            // Check if already compiling or just started
-            var data = startResult.data as Newtonsoft.Json.Linq.JObject;
-            var alreadyCompiling = (bool?)data?["alreadyCompiling"] ?? false;
-            var compilationStarted = (bool?)data?["compilationStarted"] ?? false;
+            var status = (string)payload["status"] ?? (result.success ? "success" : "failed");
+            var duration = (double?)payload["duration"] ?? 0d;
+            var errorCount = (int?)payload["errorCount"] ?? 0;
+            var warningCount = (int?)payload["warningCount"] ?? 0;
+            var errors = ConvertJsonArray(payload["errors"] as Newtonsoft.Json.Linq.JArray);
+            var warnings = ConvertJsonArray(payload["warnings"] as Newtonsoft.Json.Linq.JArray);
 
-            if (!compilationStarted && !alreadyCompiling)
+            OutputUnityCompileResult(outputMode, result.success, status, duration, errorCount, warningCount, errors, warnings, result.error);
+            return result.success ? 0 : 1;
+        }
+
+        static List<object> ConvertJsonArray(Newtonsoft.Json.Linq.JArray array)
+        {
+            var items = new List<object>();
+            if (array == null)
             {
-                // No compilation needed (no code changes)
-                OutputUnityCompileResult(outputMode, true, "idle", 0, 0, 0,
-                    new List<object>(), new List<object>(), null);
-                return 0;
+                return items;
             }
 
-            // Step 2: Poll for compilation status
-            while ((DateTime.Now - startTime).TotalMilliseconds < compileTimeout)
+            foreach (var item in array)
             {
-                System.Threading.Thread.Sleep(pollInterval);
-
-                var statusRequest = new CommandRequest
-                {
-                    id = PathHelper.GenerateCommandId(),
-                    type = "compile",
-                    @params = new Dictionary<string, object>
-                    {
-                        { "action", "status" },
-                        { "includeDetails", true }
-                    }
-                };
-
-                var statusResult = sender.SendCommand(statusRequest);
-                if (!statusResult.success)
-                {
-                    // Communication error, but compilation might still be running
-                    continue;
-                }
-
-                var statusData = statusResult.data as Newtonsoft.Json.Linq.JObject;
-                var status = (string)statusData?["status"] ?? "unknown";
-                var isCompiling = (bool?)statusData?["isCompiling"] ?? false;
-
-                if (isCompiling || status == "compiling")
-                {
-                    // Still compiling, continue polling
-                    continue;
-                }
-
-                // Compilation finished
-                // Unity's duration may be 0 due to main thread blocking during compilation
-                // Use CLI-side timing as fallback
-                var unityDuration = (double?)statusData?["duration"] ?? 0;
-                var cliDuration = (DateTime.Now - startTime).TotalSeconds;
-                var duration = unityDuration > 0.1 ? unityDuration : cliDuration;
-                var errorCount = (int?)statusData?["errorCount"] ?? 0;
-                var warningCount = (int?)statusData?["warningCount"] ?? 0;
-                var errorsArray = statusData?["errors"] as Newtonsoft.Json.Linq.JArray;
-                var warningsArray = statusData?["warnings"] as Newtonsoft.Json.Linq.JArray;
-
-                var errors = new List<object>();
-                var warnings = new List<object>();
-
-                if (errorsArray != null)
-                {
-                    foreach (var err in errorsArray)
-                    {
-                        errors.Add(new
-                        {
-                            file = (string)err["file"],
-                            line = (int?)err["line"] ?? 0,
-                            column = (int?)err["column"] ?? 0,
-                            code = (string)err["code"],
-                            message = (string)err["message"]
-                        });
-                    }
-                }
-
-                if (warningsArray != null && warningsArray.Count <= 20)
-                {
-                    foreach (var warn in warningsArray)
-                    {
-                        warnings.Add(new
-                        {
-                            file = (string)warn["file"],
-                            line = (int?)warn["line"] ?? 0,
-                            column = (int?)warn["column"] ?? 0,
-                            code = (string)warn["code"],
-                            message = (string)warn["message"]
-                        });
-                    }
-                }
-
-                var success = status == "success" || (status == "idle" && errorCount == 0);
-                OutputUnityCompileResult(outputMode, success, status, duration, errorCount, warningCount, errors, warnings, null);
-                return success ? 0 : 1;
+                items.Add(item);
             }
 
-            // Timeout
-            OutputUnityCompileResult(outputMode, false, "timeout",
-                (DateTime.Now - startTime).TotalSeconds, 0, 0,
-                new List<object>(), new List<object>(),
-                $"Compilation timed out after {compileTimeout}ms. Unity may still be compiling.");
-            return 1;
+            return items;
         }
 
         /// <summary>

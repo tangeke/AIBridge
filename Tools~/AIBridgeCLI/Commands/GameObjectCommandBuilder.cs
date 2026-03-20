@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace AIBridgeCLI.Commands
 {
     /// <summary>
-    /// GameObject command builder: create, destroy, find, set_active, rename, duplicate, get_info
+    /// GameObject command builder: create, destroy, find, query, set_active, rename, duplicate, get_info
     /// </summary>
     public class GameObjectCommandBuilder : BaseCommandBuilder
     {
@@ -12,7 +12,7 @@ namespace AIBridgeCLI.Commands
 
         public override string[] Actions => new[]
         {
-            "create", "destroy", "find", "set_active", "rename", "duplicate", "get_info"
+            "create", "destroy", "find", "query", "set_active", "rename", "duplicate", "get_info"
         };
 
         protected override Dictionary<string, List<ParameterInfo>> ActionParameters => new Dictionary<string, List<ParameterInfo>>
@@ -33,7 +33,21 @@ namespace AIBridgeCLI.Commands
                 new ParameterInfo("name", "Name to search for", false),
                 new ParameterInfo("tag", "Tag to search for", false),
                 new ParameterInfo("withComponent", "Component type to filter by", false),
+                new ParameterInfo("includeInactive", "Include objects under inactive parents", false, "true"),
                 new ParameterInfo("maxResults", "Maximum number of results", false, "10")
+            },
+            ["query"] = new List<ParameterInfo>
+            {
+                new ParameterInfo("nameContains", "Filter by partial object name", false),
+                new ParameterInfo("pathContains", "Filter by partial hierarchy path", false),
+                new ParameterInfo("tag", "Filter by tag", false),
+                new ParameterInfo("layer", "Filter by layer name", false),
+                new ParameterInfo("withComponent", "Filter by component type name", false),
+                new ParameterInfo("includeInactive", "Include inactive objects", false, "true"),
+                new ParameterInfo("rootOnly", "Only return root objects", false, "false"),
+                new ParameterInfo("prefabOnly", "Only return prefab instances", false, "false"),
+                new ParameterInfo("includeComponents", "Include component type names", false, "false"),
+                new ParameterInfo("limit", "Maximum number of results", false, "100")
             },
             ["set_active"] = new List<ParameterInfo>
             {

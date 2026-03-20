@@ -68,18 +68,37 @@ namespace AIBridgeCLI.Core
             }
             else
             {
-                Console.Error.WriteLine(result.error ?? "Command failed");
+                Console.Error.WriteLine(result.error ?? $"Command {result.status ?? "failed"}");
             }
         }
 
         private static void PrintPretty(CommandResult result)
         {
+            if (!CommandStatus.IsTerminal(result.status) && !result.success)
+            {
+                Console.ForegroundColor = ConsoleColor.Cyan;
+                Console.Write("… ");
+                Console.ResetColor();
+                Console.WriteLine($"Command {result.status ?? "in_progress"}");
+
+                if (!string.IsNullOrEmpty(result.cancellationReason) || result.cancellationRequested)
+                {
+                    Console.WriteLine($"  cancellationRequested: {result.cancellationRequested}");
+                    if (!string.IsNullOrEmpty(result.cancellationReason))
+                    {
+                        Console.WriteLine($"  cancellationReason: {result.cancellationReason}");
+                    }
+                }
+
+                return;
+            }
+
             if (result.success)
             {
                 Console.ForegroundColor = ConsoleColor.Green;
                 Console.Write("✓ ");
                 Console.ResetColor();
-                Console.WriteLine($"Command executed successfully ({result.executionTime}ms)");
+                Console.WriteLine($"Command {result.status ?? "succeeded"} ({result.executionTime}ms)");
 
                 if (result.data != null)
                 {
@@ -88,14 +107,20 @@ namespace AIBridgeCLI.Core
             }
             else
             {
-                Console.ForegroundColor = ConsoleColor.Red;
-                Console.Write("✗ ");
+                Console.ForegroundColor = result.status == CommandStatus.Cancelled ? ConsoleColor.Yellow : ConsoleColor.Red;
+                Console.Write(result.status == CommandStatus.Cancelled ? "! " : "✗ ");
                 Console.ResetColor();
-                Console.WriteLine($"Command failed ({result.executionTime}ms)");
+                Console.WriteLine($"Command {result.status ?? "failed"} ({result.executionTime}ms)");
 
-                Console.ForegroundColor = ConsoleColor.Red;
+                Console.ForegroundColor = result.status == CommandStatus.Cancelled ? ConsoleColor.Yellow : ConsoleColor.Red;
                 Console.WriteLine($"  Error: {result.error}");
                 Console.ResetColor();
+
+                if (!string.IsNullOrEmpty(result.queuedAtUtc) || !string.IsNullOrEmpty(result.startedAtUtc))
+                {
+                    Console.WriteLine($"  queuedAtUtc: {result.queuedAtUtc ?? "-"}");
+                    Console.WriteLine($"  startedAtUtc: {result.startedAtUtc ?? "-"}");
+                }
             }
         }
 

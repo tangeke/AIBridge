@@ -20,11 +20,15 @@ namespace AIBridgeCLI.Commands
         {
             ["execute"] = new List<ParameterInfo>
             {
-                new ParameterInfo("commands", "JSON array of commands", true)
+                new ParameterInfo("commands", "JSON array of commands", true),
+                new ParameterInfo("continueOnError", "Continue processing after a failed sub-command", false, "true"),
+                new ParameterInfo("sharedParams", "JSON object merged into each command params", false)
             },
             ["from_file"] = new List<ParameterInfo>
             {
-                new ParameterInfo("file", "Path to JSON file containing commands", true)
+                new ParameterInfo("file", "Path to JSON file containing commands", true),
+                new ParameterInfo("continueOnError", "Continue processing after a failed sub-command", false, "true"),
+                new ParameterInfo("sharedParams", "JSON object merged into each command params", false)
             }
         };
 
@@ -82,6 +86,15 @@ namespace AIBridgeCLI.Commands
             }
 
             request.@params["commands"] = commands;
+            if (options.TryGetValue("continueOnError", out var continueOnError))
+            {
+                request.@params["continueOnError"] = bool.TryParse(continueOnError, out var parsed) ? parsed : true;
+            }
+
+            if (options.TryGetValue("sharedParams", out var sharedParamsJson))
+            {
+                request.@params["sharedParams"] = JsonConvert.DeserializeObject<Dictionary<string, object>>(sharedParamsJson);
+            }
 
             return request;
         }

@@ -157,6 +157,8 @@ namespace AIBridge.Editor
             {
                 name = go.name,
                 active = go.activeSelf,
+                activeSelf = go.activeSelf,
+                activeInHierarchy = go.activeInHierarchy,
                 components = new List<string>()
             };
 
@@ -191,6 +193,8 @@ namespace AIBridge.Editor
         {
             public string name;
             public bool active;
+            public bool activeSelf;
+            public bool activeInHierarchy;
             public List<string> components;
             public List<HierarchyNode> children;
         }

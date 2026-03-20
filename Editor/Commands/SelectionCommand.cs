@@ -147,7 +147,7 @@ namespace AIBridge.Editor
             // By hierarchy path
             else if (!string.IsNullOrEmpty(path))
             {
-                var go = GameObject.Find(path);
+                var go = SceneGameObjectResolver.FindByPath(path);
                 if (go != null)
                 {
                     selectedObject = go;
@@ -206,7 +206,7 @@ namespace AIBridge.Editor
             }
             else if (!string.IsNullOrEmpty(path))
             {
-                objectToAdd = GameObject.Find(path);
+                objectToAdd = SceneGameObjectResolver.FindByPath(path);
             }
             else if (!string.IsNullOrEmpty(assetPath))
             {
@@ -247,7 +247,7 @@ namespace AIBridge.Editor
             }
             else if (!string.IsNullOrEmpty(path))
             {
-                objectToRemove = GameObject.Find(path);
+                objectToRemove = SceneGameObjectResolver.FindByPath(path);
             }
             else if (!string.IsNullOrEmpty(assetPath))
             {
@@ -276,16 +276,7 @@ namespace AIBridge.Editor
 
         private string GetGameObjectPath(GameObject go)
         {
-            var path = go.name;
-            var parent = go.transform.parent;
-
-            while (parent != null)
-            {
-                path = parent.name + "/" + path;
-                parent = parent.parent;
-            }
-
-            return path;
+            return SceneGameObjectResolver.GetHierarchyPath(go);
         }
 
         [Serializable]

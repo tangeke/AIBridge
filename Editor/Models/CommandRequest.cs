@@ -25,6 +25,41 @@ namespace AIBridge.Editor
         public Dictionary<string, object> @params;
 
         /// <summary>
+        /// Client identifier for multi-client coordination.
+        /// </summary>
+        public string clientId;
+
+        /// <summary>
+        /// Session identifier for grouping commands from the same client run.
+        /// </summary>
+        public string sessionId;
+
+        /// <summary>
+        /// Batch identifier when the command belongs to a batch.
+        /// </summary>
+        public string batchId;
+
+        /// <summary>
+        /// Parent command identifier for nested commands.
+        /// </summary>
+        public string parentId;
+
+        /// <summary>
+        /// UTC timestamp when the command was submitted.
+        /// </summary>
+        public string submittedAtUtc;
+
+        /// <summary>
+        /// Whether the sender expects the command to support cancellation.
+        /// </summary>
+        public bool cancellable = true;
+
+        /// <summary>
+        /// Additional metadata carried through the protocol.
+        /// </summary>
+        public Dictionary<string, object> metadata;
+
+        /// <summary>
         /// Command timeout in milliseconds (default: 60000 = 60 seconds)
         /// </summary>
         public int timeout = 60000;

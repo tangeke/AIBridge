@@ -5,7 +5,8 @@ namespace AIBridgeCLI.Commands
     /// <summary>
     /// Compile command builder: unity, dotnet, start, status
     /// Supports Unity internal compilation and external dotnet build.
-    /// - 'unity': Recommended. Triggers Unity compilation and waits for result.
+    /// - 'unity': Recommended. Triggers a tracked Unity compilation command.
+    ///   Use --no-wait with command status/wait for async workflows.
     /// - 'dotnet': Fallback. CLI-only, does not require Unity Editor.
     /// - 'start/status': Low-level commands for manual compilation control.
     /// </summary>
@@ -23,8 +24,7 @@ namespace AIBridgeCLI.Commands
         {
             ["unity"] = new List<ParameterInfo>
             {
-                new ParameterInfo("timeout", "Total compilation timeout in milliseconds", false, "120000"),
-                new ParameterInfo("poll-interval", "Status polling interval in milliseconds", false, "500")
+                new ParameterInfo("timeout", "Total compilation timeout in milliseconds", false, "120000")
             },
             ["dotnet"] = new List<ParameterInfo>
             {

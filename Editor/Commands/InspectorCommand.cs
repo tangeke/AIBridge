@@ -360,7 +360,7 @@ namespace AIBridge.Editor
 
             if (!string.IsNullOrEmpty(path))
             {
-                return GameObject.Find(path);
+                return SceneGameObjectResolver.FindByPath(path);
             }
 
             return Selection.activeGameObject;

@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace AIBridgeCLI.Commands
 {
     /// <summary>
-    /// Asset command builder: find, search, import, refresh, get_path, load
+    /// Asset command builder: find, search, import, refresh, get_path, load, get_info, dependencies, create_folder
     /// </summary>
     public class AssetCommandBuilder : BaseCommandBuilder
     {
@@ -12,7 +12,7 @@ namespace AIBridgeCLI.Commands
 
         public override string[] Actions => new[]
         {
-            "find", "search", "import", "refresh", "get_path", "load"
+            "find", "search", "import", "refresh", "get_path", "load", "get_info", "dependencies", "create_folder"
         };
 
         protected override Dictionary<string, List<ParameterInfo>> ActionParameters => new Dictionary<string, List<ParameterInfo>>
@@ -47,6 +47,23 @@ namespace AIBridgeCLI.Commands
             ["load"] = new List<ParameterInfo>
             {
                 new ParameterInfo("assetPath", "Path to the asset", true)
+            },
+            ["get_info"] = new List<ParameterInfo>
+            {
+                new ParameterInfo("assetPath", "Asset path", false),
+                new ParameterInfo("guid", "Asset GUID", false),
+                new ParameterInfo("includeDependencies", "Include dependency paths", false, "false")
+            },
+            ["dependencies"] = new List<ParameterInfo>
+            {
+                new ParameterInfo("assetPath", "Asset path", false),
+                new ParameterInfo("guid", "Asset GUID", false),
+                new ParameterInfo("recursive", "Include transitive dependencies", false, "true")
+            },
+            ["create_folder"] = new List<ParameterInfo>
+            {
+                new ParameterInfo("parentFolder", "Parent folder path", true),
+                new ParameterInfo("folderName", "Folder name", true)
             }
         };
     }

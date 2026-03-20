@@ -26,4 +26,8 @@
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\..\Editor\Utils\SharedDotnetBuild.cs" Link="Shared\SharedDotnetBuild.cs" />
+  </ItemGroup>
+
 </Project>

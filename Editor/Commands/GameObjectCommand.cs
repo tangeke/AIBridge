@@ -28,6 +28,8 @@ namespace AIBridge.Editor
                         return Destroy(request);
                     case "find":
                         return Find(request);
+                    case "query":
+                        return Query(request);
                     case "set_active":
                         return SetActive(request);
                     case "rename":
@@ -37,7 +39,7 @@ namespace AIBridge.Editor
                     case "get_info":
                         return GetInfo(request);
                     default:
-                        return CommandResult.Failure(request.id, $"Unknown action: {action}. Supported: create, destroy, find, set_active, rename, duplicate, get_info");
+                        return CommandResult.Failure(request.id, $"Unknown action: {action}. Supported: create, destroy, find, query, set_active, rename, duplicate, get_info");
                 }
             }
             catch (Exception ex)
@@ -73,7 +75,7 @@ namespace AIBridge.Editor
 
             if (!string.IsNullOrEmpty(parentPath))
             {
-                var parent = GameObject.Find(parentPath);
+                var parent = SceneGameObjectResolver.FindByPath(parentPath);
                 if (parent != null)
                 {
                     go.transform.SetParent(parent.transform, false);
@@ -117,57 +119,126 @@ namespace AIBridge.Editor
             var name = request.GetParam<string>("name", null);
             var tag = request.GetParam<string>("tag", null);
             var withComponent = request.GetParam<string>("withComponent", null);
+            var includeInactive = request.GetParam("includeInactive", true);
             var maxResults = request.GetParam("maxResults", 50);
 
             var results = new List<GameObjectInfo>();
 
-            if (!string.IsNullOrEmpty(tag))
+            foreach (var obj in SceneGameObjectResolver.EnumerateLoadedSceneGameObjects(includeInactive))
             {
-                var objects = GameObject.FindGameObjectsWithTag(tag);
-                foreach (var obj in objects)
+                if (results.Count >= maxResults)
                 {
-                    if (results.Count >= maxResults) break;
-                    if (string.IsNullOrEmpty(name) || obj.name.Contains(name))
-                    {
-                        results.Add(CreateGameObjectInfo(obj));
-                    }
+                    break;
                 }
-            }
-            else
-            {
-                var allObjects = UnityEngine.Object.FindObjectsByType<GameObject>(FindObjectsSortMode.None);
 
-                foreach (var obj in allObjects)
+                if (!string.IsNullOrEmpty(name) && obj.name.IndexOf(name, StringComparison.OrdinalIgnoreCase) < 0)
                 {
-                    if (results.Count >= maxResults) break;
-
-                    if (!string.IsNullOrEmpty(name) && !obj.name.Contains(name))
-                    {
-                        continue;
-                    }
-
-                    if (!string.IsNullOrEmpty(withComponent))
-                    {
-                        var hasComponent = false;
-                        foreach (var comp in obj.GetComponents<Component>())
-                        {
-                            if (comp != null && comp.GetType().Name == withComponent)
-                            {
-                                hasComponent = true;
-                                break;
-                            }
-                        }
-                        if (!hasComponent) continue;
-                    }
-
-                    results.Add(CreateGameObjectInfo(obj));
+                    continue;
                 }
-            }
+
+                if (!string.IsNullOrEmpty(tag) && !string.Equals(obj.tag, tag, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrEmpty(withComponent) && !HasComponent(obj, withComponent))
+                {
+                    continue;
+                }
+
+                results.Add(CreateGameObjectInfo(obj));
+            }            
 
             return CommandResult.Success(request.id, new
             {
                 results = results,
                 count = results.Count
+            });
+        }
+
+        private CommandResult Query(CommandRequest request)
+        {
+            var nameContains = request.GetParam<string>("nameContains", null);
+            var pathContains = request.GetParam<string>("pathContains", null);
+            var tag = request.GetParam<string>("tag", null);
+            var layer = request.GetParam<string>("layer", null);
+            var withComponent = request.GetParam<string>("withComponent", null);
+            var includeInactive = request.GetParam("includeInactive", true);
+            var rootOnly = request.GetParam("rootOnly", false);
+            var prefabOnly = request.GetParam("prefabOnly", false);
+            var includeComponents = request.GetParam("includeComponents", false);
+            var limit = Math.Max(1, request.GetParam("limit", 100));
+
+            var results = new List<GameObjectInfo>();
+            foreach (var obj in SceneGameObjectResolver.EnumerateLoadedSceneGameObjects(includeInactive))
+            {
+                if (results.Count >= limit)
+                {
+                    break;
+                }
+
+                if (rootOnly && obj.transform.parent != null)
+                {
+                    continue;
+                }
+
+                if (prefabOnly && !PrefabUtility.IsPartOfPrefabInstance(obj))
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrEmpty(nameContains) && obj.name.IndexOf(nameContains, StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    continue;
+                }
+
+                var path = GetGameObjectPath(obj);
+                if (!string.IsNullOrEmpty(pathContains) && path.IndexOf(pathContains, StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrEmpty(tag) && !string.Equals(obj.tag, tag, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrEmpty(layer) && !string.Equals(LayerMask.LayerToName(obj.layer), layer, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var componentNames = includeComponents || !string.IsNullOrEmpty(withComponent)
+                    ? GetComponentNames(obj)
+                    : null;
+
+                if (!string.IsNullOrEmpty(withComponent))
+                {
+                    var hasComponent = false;
+                    foreach (var componentName in componentNames)
+                    {
+                        if (string.Equals(componentName, withComponent, StringComparison.OrdinalIgnoreCase) ||
+                            componentName.EndsWith("." + withComponent, StringComparison.OrdinalIgnoreCase))
+                        {
+                            hasComponent = true;
+                            break;
+                        }
+                    }
+
+                    if (!hasComponent)
+                    {
+                        continue;
+                    }
+                }
+
+                results.Add(CreateGameObjectInfo(obj, path, componentNames));
+            }
+
+            return CommandResult.Success(request.id, new
+            {
+                results = results,
+                count = results.Count,
+                limit = limit
             });
         }
 
@@ -302,7 +373,7 @@ namespace AIBridge.Editor
 
             if (!string.IsNullOrEmpty(path))
             {
-                return GameObject.Find(path);
+                return SceneGameObjectResolver.FindByPath(path);
             }
 
             return Selection.activeGameObject;
@@ -310,27 +381,64 @@ namespace AIBridge.Editor
 
         private string GetGameObjectPath(GameObject go)
         {
-            var path = go.name;
-            var parent = go.transform.parent;
-
-            while (parent != null)
-            {
-                path = parent.name + "/" + path;
-                parent = parent.parent;
-            }
-
-            return path;
+            return SceneGameObjectResolver.GetHierarchyPath(go);
         }
 
         private GameObjectInfo CreateGameObjectInfo(GameObject go)
         {
+            return CreateGameObjectInfo(go, GetGameObjectPath(go), null);
+        }
+
+        private GameObjectInfo CreateGameObjectInfo(GameObject go, string path, List<string> componentNames)
+        {
             return new GameObjectInfo
             {
                 name = go.name,
-                path = GetGameObjectPath(go),
+                path = path,
                 instanceId = go.GetInstanceID(),
-                activeSelf = go.activeSelf
+                activeSelf = go.activeSelf,
+                activeInHierarchy = go.activeInHierarchy,
+                tag = go.tag,
+                layer = LayerMask.LayerToName(go.layer),
+                scene = go.scene.name,
+                isPrefabInstance = PrefabUtility.IsPartOfPrefabInstance(go),
+                components = componentNames
             };
+        }
+
+        private List<string> GetComponentNames(GameObject go)
+        {
+            var names = new List<string>();
+            foreach (var comp in go.GetComponents<Component>())
+            {
+                if (comp != null)
+                {
+                    names.Add(comp.GetType().FullName);
+                }
+            }
+
+            return names;
+        }
+
+        private bool HasComponent(GameObject go, string componentName)
+        {
+            foreach (var component in go.GetComponents<Component>())
+            {
+                if (component == null)
+                {
+                    continue;
+                }
+
+                var fullName = component.GetType().FullName;
+                var shortName = component.GetType().Name;
+                if (string.Equals(shortName, componentName, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(fullName, componentName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         [Serializable]
@@ -340,6 +448,12 @@ namespace AIBridge.Editor
             public string path;
             public int instanceId;
             public bool activeSelf;
+            public bool activeInHierarchy;
+            public string tag;
+            public string layer;
+            public string scene;
+            public bool isPrefabInstance;
+            public List<string> components;
         }
     }
 }

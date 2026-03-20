@@ -180,7 +180,7 @@ namespace AIBridge.Editor
             }
             else if (!string.IsNullOrEmpty(parentPath))
             {
-                var parentGo = GameObject.Find(parentPath);
+                var parentGo = SceneGameObjectResolver.FindByPath(parentPath);
                 newParent = parentGo?.transform;
             }
 
@@ -270,7 +270,7 @@ namespace AIBridge.Editor
 
             if (!string.IsNullOrEmpty(path))
             {
-                var go = GameObject.Find(path);
+                var go = SceneGameObjectResolver.FindByPath(path);
                 return go?.transform;
             }
 

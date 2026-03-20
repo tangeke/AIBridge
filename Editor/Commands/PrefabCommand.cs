@@ -33,8 +33,12 @@ namespace AIBridge.Editor
                         return GetPrefabHierarchy(request);
                     case "apply":
                         return ApplyPrefab(request);
+                    case "get_overrides":
+                        return GetOverrides(request);
+                    case "revert":
+                        return RevertPrefab(request);
                     default:
-                        return CommandResult.Failure(request.id, $"Unknown action: {action}. Supported: instantiate, save, unpack, get_info, get_hierarchy, apply");
+                        return CommandResult.Failure(request.id, $"Unknown action: {action}. Supported: instantiate, save, unpack, get_info, get_hierarchy, apply, get_overrides, revert");
                 }
             }
             catch (Exception ex)
@@ -90,7 +94,7 @@ namespace AIBridge.Editor
 
             if (!string.IsNullOrEmpty(gameObjectPath))
             {
-                go = GameObject.Find(gameObjectPath);
+                go = SceneGameObjectResolver.FindByPath(gameObjectPath);
                 if (go == null)
                 {
                     return CommandResult.Failure(request.id, $"GameObject not found: {gameObjectPath}");
@@ -133,7 +137,7 @@ namespace AIBridge.Editor
 
             if (!string.IsNullOrEmpty(gameObjectPath))
             {
-                go = GameObject.Find(gameObjectPath);
+                go = SceneGameObjectResolver.FindByPath(gameObjectPath);
                 if (go == null)
                 {
                     return CommandResult.Failure(request.id, $"GameObject not found: {gameObjectPath}");
@@ -184,7 +188,7 @@ namespace AIBridge.Editor
             }
             else if (!string.IsNullOrEmpty(gameObjectPath))
             {
-                target = GameObject.Find(gameObjectPath);
+                target = SceneGameObjectResolver.FindByPath(gameObjectPath);
                 if (target == null)
                 {
                     return CommandResult.Failure(request.id, $"GameObject not found: {gameObjectPath}");
@@ -315,7 +319,7 @@ namespace AIBridge.Editor
 
             if (!string.IsNullOrEmpty(gameObjectPath))
             {
-                go = GameObject.Find(gameObjectPath);
+                go = SceneGameObjectResolver.FindByPath(gameObjectPath);
                 if (go == null)
                 {
                     return CommandResult.Failure(request.id, $"GameObject not found: {gameObjectPath}");
@@ -347,6 +351,102 @@ namespace AIBridge.Editor
                 prefabPath = prefabPath,
                 applied = true
             });
+        }
+
+        private CommandResult GetOverrides(CommandRequest request)
+        {
+            var go = GetTargetPrefabInstance(request);
+            if (go == null)
+            {
+                return CommandResult.Failure(request.id, "No prefab instance selected or found");
+            }
+
+            var objectOverrides = PrefabUtility.GetObjectOverrides(go, false);
+            var addedComponents = PrefabUtility.GetAddedComponents(go);
+            var removedComponents = PrefabUtility.GetRemovedComponents(go);
+            var addedGameObjects = PrefabUtility.GetAddedGameObjects(go);
+            var removedGameObjects = PrefabUtility.GetRemovedGameObjects(go);
+
+            return CommandResult.Success(request.id, new
+            {
+                gameObjectName = go.name,
+                prefabPath = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(go),
+                objectOverrideCount = objectOverrides.Count,
+                addedComponentCount = addedComponents.Count,
+                removedComponentCount = removedComponents.Count,
+                addedGameObjectCount = addedGameObjects.Count,
+                removedGameObjectCount = removedGameObjects.Count,
+                objectOverrides = objectOverrides.ConvertAll(overrideInfo =>
+                {
+                    var assetObject = overrideInfo.GetAssetObject();
+                    return new
+                    {
+                        instanceObject = overrideInfo.instanceObject != null ? overrideInfo.instanceObject.name : null,
+                        assetObject = assetObject != null ? assetObject.name : null,
+                        transformPath = overrideInfo.instanceObject is GameObject gameObject ? GetHierarchyPath(gameObject.transform) : null
+                    };
+                }),
+                addedComponents = addedComponents.ConvertAll(component => new
+                {
+                    componentType = component.instanceComponent != null ? component.instanceComponent.GetType().Name : null,
+                    gameObjectName = component.instanceComponent != null ? component.instanceComponent.gameObject.name : null
+                }),
+                removedComponents = removedComponents.ConvertAll(component => new
+                {
+                    assetComponentType = component.assetComponent != null ? component.assetComponent.GetType().Name : null,
+                    containingObject = component.containingInstanceGameObject != null ? component.containingInstanceGameObject.name : null
+                }),
+                addedGameObjects = addedGameObjects.ConvertAll(item => new
+                {
+                    name = item.instanceGameObject != null ? item.instanceGameObject.name : null,
+                    path = item.instanceGameObject != null ? GetHierarchyPath(item.instanceGameObject.transform) : null
+                }),
+                removedGameObjects = removedGameObjects.ConvertAll(item => new
+                {
+                    assetName = item.assetGameObject != null ? item.assetGameObject.name : null,
+                    containingObject = item.parentOfRemovedGameObjectInInstance != null ? item.parentOfRemovedGameObjectInInstance.name : null
+                })
+            });
+        }
+
+        private CommandResult RevertPrefab(CommandRequest request)
+        {
+            var go = GetTargetPrefabInstance(request);
+            if (go == null)
+            {
+                return CommandResult.Failure(request.id, "No prefab instance selected or found");
+            }
+
+            var prefabPath = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(go);
+            PrefabUtility.RevertPrefabInstance(go, InteractionMode.AutomatedAction);
+            AssetDatabase.Refresh();
+
+            return CommandResult.Success(request.id, new
+            {
+                gameObjectName = go.name,
+                prefabPath = prefabPath,
+                reverted = true
+            });
+        }
+
+        private GameObject GetTargetPrefabInstance(CommandRequest request)
+        {
+            var gameObjectPath = request.GetParam<string>("gameObjectPath", null);
+            var go = !string.IsNullOrEmpty(gameObjectPath)
+                ? SceneGameObjectResolver.FindByPath(gameObjectPath)
+                : Selection.activeGameObject;
+
+            if (go == null || !PrefabUtility.IsPartOfPrefabInstance(go))
+            {
+                return null;
+            }
+
+            return PrefabUtility.GetNearestPrefabInstanceRoot(go);
+        }
+
+        private string GetHierarchyPath(Transform transform)
+        {
+            return SceneGameObjectResolver.GetHierarchyPath(transform);
         }
 
         [Serializable]
