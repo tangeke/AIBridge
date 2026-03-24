@@ -1,489 +1,245 @@
 ---
-description: "AI Bridge Unity integration - File-based communication framework for AI to control Unity Editor. Send commands via JSON files, manipulate GameObjects, Transforms, Components, Scenes, Prefabs, and more. Supports multi-command execution and runtime extension."
+name: aibridge-unity-orchestrator
+description: 面向 AIBridge 源码开发与本地 Unity 联调的编排型 skill。用于通过 AIBridgeCLI 操作 Unity Editor，完成 editor、scene、prefab stage、gameobject、inspector、command 工作流，特别适合对象定位、等待链路、查询排障、Inspector 对象引用赋值，以及异步 compile/status/wait/tail 协作。
 ---
 
-# AI Bridge Unity Skill
+# AIBridge Unity Orchestrator
 
-## When to Use This Skill
+## 何时使用
 
-Activate this skill when you need to:
+当需要通过 AIBridge 自动编排 Unity Editor 时启用本 skill，尤其适用于：
 
-- Manipulate Unity Editor (create/modify/delete GameObjects)
-- Get or set Transform properties (position/rotation/scale)
-- Manage scene hierarchy or load/save scenes
-- Instantiate or modify prefabs
-- Read/write component properties
-- Control editor state (undo/redo/compile/play mode)
-- Query Unity console logs or selection state
-- Output logs to Unity console
-- **Bring Unity Editor window to foreground** (triggers auto-refresh/compile)
-- **Capture screenshots or record animated GIFs** (requires Play Mode)
-- **Execute multiple commands efficiently** (use `multi` command)
+- 查询编辑器上下文、当前场景、Prefab Stage、选择集
+- 在场景、Prefab Stage、DDOL 作用域里查找对象
+- 处理 `includeInactive`、`includePrefabStage`、`scenePath`、`globalId` 这类定位问题
+- 等待 Play Mode、场景加载、Prefab Stage 打开完成
+- 用 Inspector 读取组件属性或给 `ObjectReference` 字段赋值
+- 调用 `compile unity --no-wait`，再用 `command status/wait/tail` 跟踪异步结果
 
----
+不要把它当成完整 CLI 手册。它的目标是让 agent 按固定顺序稳定完成操作和排障。
 
-## AIBridgeCLI - Recommended Method
+## 默认约定
 
-**IMPORTANT**: Always use `AIBridgeCLI.exe` to send commands. This avoids UTF-8 encoding issues and provides a cleaner interface.
+### 默认入口
 
-### CLI Location
-
-```
-AIBridgeCache/CLI/AIBridgeCLI.exe
-```
-
-> **Note**: The CLI is automatically copied to `AIBridgeCache/CLI/` when the package is installed. This provides a stable, fixed path regardless of how the package was installed (local, git, or registry).
-
-### Cross-Platform Support
-
-**Windows:**
-```bash
-AIBridgeCLI.exe <command> <action> [options]
-```
-
-**macOS / Linux:**
-```bash
-# Requires .NET Runtime installed
-dotnet AIBridgeCLI.dll <command> <action> [options]
-
-# Example
-dotnet AIBridgeCLI.dll get_logs --logType Error --raw
-```
-
-> **Note**: The CLI is built as a .NET assembly, so it can run on macOS/Linux via `dotnet` command. Install .NET Runtime from https://dotnet.microsoft.com/download if not already installed.
-
-### Cache Directory
-
-Commands and results are stored in `AIBridgeCache/` under the Unity project root:
-
-```
-{Unity Project Root}/
-├── AIBridgeCache/
-│   ├── commands/      # Command JSON files
-│   ├── results/       # Result JSON files
-│   └── screenshots/   # Screenshots and GIFs
-```
-
-### Basic Usage
-
-```bash
-# Format
-AIBridgeCLI.exe <command-type> <action> [options]
-
-# Examples
-AIBridgeCLI.exe editor log --message "Hello World"
-AIBridgeCLI.exe gameobject create --name "MyCube" --primitiveType Cube
-AIBridgeCLI.exe transform set_position --path "Player" --x 1 --y 2 --z 3
-```
-
-### PowerShell Execution
-
-When the project path contains spaces, use the `&` call operator:
+开发态优先使用仓库内 CLI：
 
 ```powershell
-& "{ProjectRoot}\AIBridgeCache\CLI\AIBridgeCLI.exe" <command> <action> [options] --raw
+dotnet D:\Git\GitHub\AIBridge\Tools~\CLI\win-x64\AIBridgeCLI.dll <type> <action> ... --raw
 ```
 
-### Global Options
+如果 skill 已被安装到 Unity 项目里，回退到项目缓存 CLI：
 
-| Option | Description |
-|--------|-------------|
-| `--timeout <ms>` | Timeout in milliseconds (default: 5000) |
-| `--no-wait` | Don't wait for result, return command ID immediately |
-| `--raw` | Output raw JSON (single line, for AI parsing) |
-| `--quiet` | Quiet mode, minimal output |
-| `--json <json>` | Pass complex parameters as JSON string |
-| `--stdin` | Read parameters from stdin (JSON format) |
-| `--help` | Show help |
-
-**AI Usage:** Always add `--raw` for JSON output.
-
----
-
-## Command Reference
-
-### 0. `focus` - Bring Unity to Foreground (CLI-only)
-
-**IMPORTANT**: This is a CLI-only command that does NOT require Unity to process it. It uses Windows API to bring the Unity Editor window to the foreground, which triggers automatic asset refresh and code compilation.
-
-```bash
-# Bring Unity Editor window to foreground
-AIBridgeCLI.exe focus
-
-# With raw JSON output
-AIBridgeCLI.exe focus --raw
-# Output: {"Success":true,"ProcessId":1234,"WindowTitle":"MyProject - Unity 6000.0.51f1","Error":null}
+```powershell
+& "D:\Project\Unity\<Project>\AIBridgeCache\CLI\AIBridgeCLI.exe" <type> <action> ... --raw
 ```
 
-**Use Cases:**
+### 工作目录
 
-- After modifying code files, use `focus` to trigger Unity's automatic recompilation
-- After adding/modifying assets, use `focus` to trigger AssetDatabase refresh
-- Useful in automation scripts to ensure Unity processes pending changes
+- 始终把 Unity 项目根目录作为 `workdir`
+- 默认加 `--raw`
+- 长操作默认显式传 `--timeout 30000` 或更高
+- Windows 下优先 `dotnet ...AIBridgeCLI.dll`
+  - 如果 `AIBridgeCLI.exe` 被占用或版本可疑，不要继续用旧 exe 试错
 
-**Notes:**
+## 标准工作流
 
-- Works only on Windows (uses Windows API)
-- Does not require Unity to be responsive (direct window manipulation)
-- Returns process ID and window title on success
+### 1. 先拿上下文，不要盲操作
 
-### 1. `editor` - Editor Control
+第一步优先：
 
-```bash
-# Log to Unity console
-AIBridgeCLI.exe editor log --message "Hello World"
-AIBridgeCLI.exe editor log --message "Warning!" --logType Warning
-AIBridgeCLI.exe editor log --message "Error!" --logType Error
-
-# Undo/Redo
-AIBridgeCLI.exe editor undo
-AIBridgeCLI.exe editor undo --count 3
-AIBridgeCLI.exe editor redo
-
-# Compile and Refresh (simple, use `compile` command for full features)
-AIBridgeCLI.exe editor compile
-AIBridgeCLI.exe editor refresh
-AIBridgeCLI.exe editor refresh --forceUpdate true
-
-# Play Mode
-AIBridgeCLI.exe editor play
-AIBridgeCLI.exe editor stop
-AIBridgeCLI.exe editor pause
-
-# Get Editor State
-AIBridgeCLI.exe editor get_state
+```powershell
+dotnet ...AIBridgeCLI.dll editor get_context --raw
+dotnet ...AIBridgeCLI.dll editor get_state --raw
 ```
 
-### 1.1 `compile` - Compilation Operations (Recommended for AI)
+用它确认：
 
-**IMPORTANT for AI**: Use `compile unity` (recommended) or `compile dotnet` (fallback) to verify code changes compile successfully.
+- `activeScene`
+- `loadedScenes`
+- `prefabStage.isOpen`
+- `selection.scopeKind`
+- `selection.scopePath`
+- `selection.hierarchyPath`
+- `isPlaying / isPaused / isCompiling`
 
-```bash
-# Recommended: Unity internal compilation (requires Unity Editor running)
-AIBridgeCLI.exe compile unity --raw
+### 2. 对象定位优先级
 
-# Fallback: External dotnet build (when Unity is not running)
-AIBridgeCLI.exe compile dotnet --raw
+精确操作时按这个顺序：
+
+1. `globalId`
+2. `pathEquals` 或命令自带 `path`
+3. `scenePath`
+4. 只有做探索时才用 `pathContains`
+
+不要直接用 `pathContains` 做精确修改，它会把整棵子树一起带出来。
+
+推荐：
+
+```powershell
+dotnet ...AIBridgeCLI.dll gameobject query --globalId "<id>" --raw
+dotnet ...AIBridgeCLI.dll gameobject query --pathEquals "Canvas/MainMenu" --includeInactive true --raw
 ```
 
-**Workflow for AI after modifying code:**
+### 3. 查不到对象时，不要瞎猜
 
-```bash
-# Step 1: Try Unity compile first (recommended)
-AIBridgeCLI.exe compile unity --raw
+对象查不到时先补足作用域，再做诊断：
 
-# If timeout (Unity not running), fallback to dotnet
-AIBridgeCLI.exe compile dotnet --raw
-
-# Output (success): {"success":true,"status":"success","duration":5.2,"errorCount":0,"warningCount":3,...}
-# Output (failed):  {"success":false,"status":"failed","errorCount":3,"errors":[{"file":"...","line":10,"code":"CS0103","message":"..."}],...}
+```powershell
+dotnet ...AIBridgeCLI.dll gameobject explain_query --globalId "<id>" --includePrefabStage true --raw
+dotnet ...AIBridgeCLI.dll gameobject resolver_diagnostics --includePrefabStage true --raw
 ```
 
-**Unity compile response fields:**
+重点看：
 
-| Field | Description |
-|-------|-------------|
-| `success` | Whether build succeeded |
-| `status` | "success", "failed", "idle", or "timeout" |
-| `duration` | Build duration in seconds |
-| `errorCount` | Number of errors |
-| `warningCount` | Number of warnings |
-| `errors` | Array of error details (file, line, column, code, message) |
-| `warnings` | Array of warning details (limited to 20) |
+- `counts.afterGlobalId`
+- `counts.finalMatches`
+- `scopeKind`
+- `prefabStage.isOpen`
+- `prefabStage.assetPath`
 
-**Unity compile parameters:**
+如果对象在 inactive 父节点下，补 `--includeInactive true`。  
+如果对象在 Prefab Stage，补 `--includePrefabStage true`。  
+如果是多场景或限定场景操作，补 `--scenePath "Assets/Scenes/xxx.unity"`。
 
-| Parameter | Description | Default |
-|-----------|-------------|---------|
-| `--timeout` | Total compilation timeout in ms | `120000` |
-| `--poll-interval` | Status polling interval in ms | `500` |
+### 4. 涉及 Prefab Stage 时走显式工作流
 
-**Dotnet compile parameters (fallback):**
+不要再靠 GUI 兜底进入 Stage。统一使用：
 
-| Parameter | Description | Default |
-|-----------|-------------|---------|
-| `--solution` | Solution file path; omit to auto-detect `*.sln` in project root | - |
-| `--configuration` | Build configuration | `Debug` |
-| `--verbosity` | MSBuild verbosity | `minimal` |
-| `--timeout` | Timeout in ms | `300000` |
-| `--no-filter` | Disable error filtering | `false` |
-| `--exclude` | Custom exclude paths (comma separated) | - |
-
-**NOTE**:
-
-- `compile unity` requires Unity Editor to be running, automatically polls for completion
-- `compile dotnet` runs independently without Unity, has intelligent error filtering
-- Use `compile start` and `compile status` for low-level manual compilation control
-
-### 2. `gameobject` - GameObject Operations
-
-```bash
-# Create
-AIBridgeCLI.exe gameobject create --name "MyCube" --primitiveType Cube
-AIBridgeCLI.exe gameobject create --name "Child" --parentPath "Parent"
-
-# Destroy
-AIBridgeCLI.exe gameobject destroy --path "MyCube"
-AIBridgeCLI.exe gameobject destroy --instanceId 12345
-
-# Find
-AIBridgeCLI.exe gameobject find --name "Player"
-AIBridgeCLI.exe gameobject find --tag "Enemy" --maxResults 10
-AIBridgeCLI.exe gameobject find --withComponent "BoxCollider"
-
-# Set Active
-AIBridgeCLI.exe gameobject set_active --path "Player" --active false
-AIBridgeCLI.exe gameobject set_active --path "Player" --toggle true
-
-# Rename
-AIBridgeCLI.exe gameobject rename --path "OldName" --newName "NewName"
-
-# Duplicate
-AIBridgeCLI.exe gameobject duplicate --path "Original"
-
-# Get Info
-AIBridgeCLI.exe gameobject get_info --path "Player"
+```powershell
+dotnet ...AIBridgeCLI.dll prefab open_stage --prefabPath "Assets/Path/To.prefab" --raw
+dotnet ...AIBridgeCLI.dll prefab_stage wait_opened --prefabPath "Assets/Path/To.prefab" --raw
+dotnet ...AIBridgeCLI.dll prefab_stage get_state --raw
 ```
 
-### 3. `transform` - Transform Operations
+完成后关闭：
 
-```bash
-# Get Transform
-AIBridgeCLI.exe transform get --path "Player"
-
-# Set Position
-AIBridgeCLI.exe transform set_position --path "Player" --x 0 --y 1 --z 0
-AIBridgeCLI.exe transform set_position --path "Player" --x 0 --y 1 --z 0 --local true
-
-# Set Rotation
-AIBridgeCLI.exe transform set_rotation --path "Player" --x 0 --y 90 --z 0
-
-# Set Scale
-AIBridgeCLI.exe transform set_scale --path "Player" --x 2 --y 2 --z 2
-AIBridgeCLI.exe transform set_scale --path "Player" --uniform 2
-
-# Set Parent
-AIBridgeCLI.exe transform set_parent --path "Child" --parentPath "Parent"
-
-# Look At
-AIBridgeCLI.exe transform look_at --path "Player" --targetPath "Enemy"
-AIBridgeCLI.exe transform look_at --path "Player" --targetX 0 --targetY 0 --targetZ 10
-
-# Reset
-AIBridgeCLI.exe transform reset --path "Player"
-
-# Sibling Index
-AIBridgeCLI.exe transform set_sibling_index --path "Child" --index 0
-AIBridgeCLI.exe transform set_sibling_index --path "Child" --first true
+```powershell
+dotnet ...AIBridgeCLI.dll prefab close_stage --raw
 ```
 
-### 4. `inspector` - Component Operations
+`prefab open_stage/get_stage_state/close_stage` 和 `prefab_stage open/get_state/close` 都可用，优先用语义更清晰的一组即可。
 
-```bash
-# Get Components
-AIBridgeCLI.exe inspector get_components --path "Player"
+### 5. 涉及时序时优先 wait，不要手搓轮询
 
-# Get Properties
-AIBridgeCLI.exe inspector get_properties --path "Player" --componentName "Transform"
-
-# Set Property
-AIBridgeCLI.exe inspector set_property --path "Player" --componentName "Rigidbody" --propertyName "mass" --value 10
-
-# Add Component
-AIBridgeCLI.exe inspector add_component --path "Player" --typeName "Rigidbody"
-AIBridgeCLI.exe inspector add_component --path "Player" --typeName "BoxCollider"
-
-# Remove Component
-AIBridgeCLI.exe inspector remove_component --path "Player" --componentName "Rigidbody"
+```powershell
+dotnet ...AIBridgeCLI.dll editor wait --playmode false --raw
+dotnet ...AIBridgeCLI.dll scene wait_loaded --scenePath "Assets/Scenes/Launch.unity" --raw
+dotnet ...AIBridgeCLI.dll prefab_stage wait_opened --prefabPath "Assets/Libraries/Actor/Window/Menu/MainMenu.prefab" --raw
 ```
 
-### 5. `selection` - Selection Operations
+成功时重点看：
 
-```bash
-# Get Selection
-AIBridgeCLI.exe selection get
-AIBridgeCLI.exe selection get --includeComponents true
+- `phase: wait_satisfied`
+- `elapsedMs`
+- 对应 `state.*`
 
-# Set Selection
-AIBridgeCLI.exe selection set --path "Player"
-AIBridgeCLI.exe selection set --assetPath "Assets/Prefabs/Player.prefab"
+### 6. Inspector 引用赋值默认规则
 
-# Clear
-AIBridgeCLI.exe selection clear
+普通标量字段继续用 `--value`。  
+`ObjectReference` 字段按下面顺序：
 
-# Add/Remove
-AIBridgeCLI.exe selection add --path "Enemy1"
-AIBridgeCLI.exe selection remove --path "Enemy1"
+1. 场景对象、Prefab Stage 对象优先 `--valueGlobalId`
+2. 资产引用优先 `--valueAssetPath`
+3. 目标字段期望组件时，补 `--valueComponentName` 或 `--valueComponentIndex`
+4. 清空引用用 `--clearReference true`
+
+示例：
+
+```powershell
+dotnet ...AIBridgeCLI.dll inspector set_property --path "Canvas/MainMenu" --componentName "MainMenu" --propertyName "canvasGroup" --valueGlobalId "<scene MainMenu globalId>" --valueComponentName "CanvasGroup" --raw
+
+dotnet ...AIBridgeCLI.dll inspector set_property --path "Canvas/MainMenu/Up/Img" --componentName "Image" --propertyName "m_Sprite" --valueAssetPath "Assets/Libraries/Actor/Test/菜单/菜单1/caidan1-bt.png" --raw
 ```
 
-### 6. `scene` - Scene Operations
+先用下面命令确认字段名和组件：
 
-```bash
-# Load Scene
-AIBridgeCLI.exe scene load --scenePath "Assets/Scenes/Main.unity"
-AIBridgeCLI.exe scene load --scenePath "Assets/Scenes/UI.unity" --mode additive
-
-# Save Scene
-AIBridgeCLI.exe scene save
-AIBridgeCLI.exe scene save --saveAs "Assets/Scenes/NewScene.unity"
-
-# Get Hierarchy
-AIBridgeCLI.exe scene get_hierarchy
-AIBridgeCLI.exe scene get_hierarchy --depth 3 --includeInactive false
-
-# Get Active Scene
-AIBridgeCLI.exe scene get_active
-
-# New Scene
-AIBridgeCLI.exe scene new
-AIBridgeCLI.exe scene new --setup empty
+```powershell
+dotnet ...AIBridgeCLI.dll inspector get_components --path "Canvas/MainMenu" --raw
+dotnet ...AIBridgeCLI.dll inspector get_properties --path "Canvas/MainMenu" --componentName "MainMenu" --raw
 ```
 
-### 7. `prefab` - Prefab Operations
+### 7. 编译与异步命令
 
-```bash
-# Instantiate
-AIBridgeCLI.exe prefab instantiate --prefabPath "Assets/Prefabs/Player.prefab"
-AIBridgeCLI.exe prefab instantiate --prefabPath "Assets/Prefabs/Enemy.prefab" --posX 5 --posY 0 --posZ 0
+异步编译优先：
 
-# Save as Prefab
-AIBridgeCLI.exe prefab save --gameObjectPath "Player" --savePath "Assets/Prefabs/Player.prefab"
-
-# Unpack
-AIBridgeCLI.exe prefab unpack --gameObjectPath "Player(Clone)"
-AIBridgeCLI.exe prefab unpack --gameObjectPath "Player(Clone)" --completely true
-
-# Get Info
-AIBridgeCLI.exe prefab get_info --prefabPath "Assets/Prefabs/Player.prefab"
-
-# Get Hierarchy
-AIBridgeCLI.exe prefab get_hierarchy --prefabPath "Assets/Prefabs/Player.prefab"
-AIBridgeCLI.exe prefab get_hierarchy --prefabPath "Assets/Prefabs/UI/MainPanel.prefab" --depth 4 --includeInactive false
-
-# Apply Overrides
-AIBridgeCLI.exe prefab apply --gameObjectPath "Player(Clone)"
+```powershell
+dotnet ...AIBridgeCLI.dll compile unity --no-wait --raw
 ```
 
-### 8. `asset` - AssetDatabase Operations
+拿到真实命令 ID 后再跟：
 
-```bash
-# Search Assets (recommended, simplified search)
-AIBridgeCLI.exe asset search --mode script --keyword "Player" --raw    # Search scripts
-AIBridgeCLI.exe asset search --mode prefab --keyword "UI" --raw        # Search prefabs
-AIBridgeCLI.exe asset search --mode all --keyword "Config" --raw       # Search all assets
-AIBridgeCLI.exe asset search --filter "t:ScriptableObject" --raw       # Custom filter
-
-# Preset modes: all, prefab, scene, script, texture, material, audio, animation, shader, font, model, so
-
-# Find Assets (precise control)
-AIBridgeCLI.exe asset find --filter "t:Prefab"
-AIBridgeCLI.exe asset find --filter "t:Texture2D" --searchInFolders "Assets/Textures" --maxResults 50
-
-# Import / Refresh
-AIBridgeCLI.exe asset import --assetPath "Assets/Textures/icon.png"
-AIBridgeCLI.exe asset refresh
-
-# Get Path from GUID / Load Asset Info
-AIBridgeCLI.exe asset get_path --guid "abc123..."
-AIBridgeCLI.exe asset load --assetPath "Assets/Prefabs/Player.prefab"
+```powershell
+dotnet ...AIBridgeCLI.dll command status --id "<cmdId>" --raw
+dotnet ...AIBridgeCLI.dll command wait --id "<cmdId>" --timeout 120000 --raw
+dotnet ...AIBridgeCLI.dll command tail --id "<cmdId>" --raw
 ```
 
-### 9. `menu_item` - Invoke Menu Item
+需要观察命令链路时，优先看：
 
-```bash
-AIBridgeCLI.exe menu_item --menuPath "GameObject/Create Empty"
-AIBridgeCLI.exe menu_item --menuPath "Assets/Create/Folder"
+- `status`
+- `phase`
+- `lastHeartbeatUtc`
+- `lastMessage`
+
+## 已验证能力
+
+本 skill 只默认依赖这次会话中已实机验证通过的能力：
+
+- `editor get_state`
+- `editor get_context`
+- `editor play / stop`
+- `editor wait`
+- `scene get_active`
+- `scene get_hierarchy`
+- `scene load`
+- `scene wait_loaded`
+- `gameobject find / query`
+- `gameobject explain_query`
+- `gameobject resolver_diagnostics`
+- `selection set / get / clear`
+- `inspector get_components`
+- `inspector get_properties`
+- `inspector set_property`
+- `prefab get_info`
+- `prefab get_hierarchy`
+- `prefab open_stage / close_stage / get_stage_state`
+- `prefab_stage open / close / get_state / wait_opened`
+- `command status / wait / tail`
+- `compile unity --no-wait`
+
+## 排障顺序
+
+### 对象查不到
+
+按顺序检查：
+
+1. 是否缺 `--includeInactive true`
+2. 是否缺 `--includePrefabStage true`
+3. 是否缺 `--scenePath`
+4. `globalId` 是否来自当前作用域
+5. 用 `explain_query` 和 `resolver_diagnostics`
+
+### 命令超时
+
+- 默认 5 秒通常偏短
+- 先升到 `--timeout 30000`
+- 对编译或长等待直接给更高超时
+
+### CLI 结果与源码不一致
+
+- 优先确认自己跑的是哪条 CLI 路径
+- 源码开发时优先 `dotnet D:\Git\GitHub\AIBridge\Tools~\CLI\win-x64\AIBridgeCLI.dll`
+- 不要只比较 `AIBridgeCLI.exe` 哈希，exe 可能只是 apphost 壳
+
+### Stage/场景状态混乱
+
+优先重新取：
+
+```powershell
+dotnet ...AIBridgeCLI.dll editor get_context --raw
+dotnet ...AIBridgeCLI.dll selection get --raw
+dotnet ...AIBridgeCLI.dll prefab_stage get_state --raw
 ```
 
-### 10. `get_logs` - Get Console Logs
-
-```bash
-AIBridgeCLI.exe get_logs
-AIBridgeCLI.exe get_logs --count 100
-AIBridgeCLI.exe get_logs --logType Error
-AIBridgeCLI.exe get_logs --logType Warning --count 20
-```
-
-### 11. `screenshot` - Screenshot & GIF Recording (Play Mode)
-
-**Requires Play mode.** Files saved to `AIBridgeCache/screenshots/`.
-
-#### Static Screenshot
-
-```bash
-# Capture Game view screenshot (JPG format)
-AIBridgeCLI.exe screenshot game --raw
-```
-
-**Response:**
-
-```json
-{"success":true,"data":{"action":"game","imagePath":"...screenshots/game_xxx.jpg","width":1920,"height":1080,"filename":"game_xxx.jpg","timestamp":"2025-01-19T12:00:00"}}
-```
-
-#### Animated GIF Recording
-
-```bash
-# Record GIF (required: frameCount)
-AIBridgeCLI.exe screenshot gif --frameCount 50 --raw
-
-# With custom parameters
-AIBridgeCLI.exe screenshot gif --frameCount 100 --fps 25 --scale 0.5 --colorCount 128 --raw
-
-# With delayed start (useful for manual capture timing)
-AIBridgeCLI.exe screenshot gif --frameCount 100 --fps 25 --startDelay 0.5 --raw
-```
-
-**Parameters:**
-
-| Parameter | Range | Default | Description |
-|-----------|-------|---------|-------------|
-| `--frameCount` | 1-200 | Required | Number of frames to capture |
-| `--fps` | 10-30 | 25 | Frames per second |
-| `--scale` | 0.25-1.0 | 0.5 | Resolution scale factor |
-| `--colorCount` | 64-256 | 128 | GIF palette color count |
-| `--startDelay` | 0-5 seconds | 0 | Delay before capture starts |
-
-**Response:**
-
-```json
-{"success":true,"data":{"action":"gif","gifPath":"...screenshots/gif_xxx.gif","filename":"gif_xxx.gif","frameCount":50,"width":480,"height":270,"duration":2.0,"fileSize":512000,"timestamp":"2025-01-19T12:00:00"}}
-```
-
-**Estimated File Sizes:**
-
-| Frames | Duration | Resolution | Size |
-|--------|----------|------------|------|
-| 25 | 1s | 480x270 | 200KB - 800KB |
-| 50 | 2s | 480x270 | 400KB - 1.5MB |
-| 100 | 4s | 480x270 | 800KB - 3MB |
-| 200 | 8s | 480x270 | 1.5MB - 6MB |
-
-### 12. `batch` - Batch Commands
-
-```bash
-# Execute multiple commands from JSON
-AIBridgeCLI.exe batch execute --commands "[{\"type\":\"editor\",\"params\":{\"action\":\"log\",\"message\":\"Step 1\"}},{\"type\":\"editor\",\"params\":{\"action\":\"log\",\"message\":\"Step 2\"}}]"
-
-# Execute from file
-AIBridgeCLI.exe batch from_file --file "commands.json"
-```
-
-### 13. `multi` - Execute Multiple Commands (RECOMMENDED)
-
-Execute multiple commands in one CLI call (more efficient than multiple calls).
-
-```bash
-# Commands separated by &
-AIBridgeCLI.exe multi --cmd 'editor log --message Step1&gameobject create --name Cube --primitiveType Cube' --raw
-```
-
-| Option | Description |
-|--------|-------------|
-| `--cmd <commands>` | Commands separated by `&` |
-| `--stdin` | Read from stdin (one per line) |
-
----
-
-**Skill Version**: 1.0
-**Package**: cn.lys.aibridge
+再决定是否切场景、开关 Stage、清理选择集。
