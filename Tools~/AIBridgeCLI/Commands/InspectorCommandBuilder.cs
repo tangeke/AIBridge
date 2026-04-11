@@ -12,7 +12,7 @@ namespace AIBridgeCLI.Commands
 
         public override string[] Actions => new[]
         {
-            "get_components", "get_properties", "set_property", "add_component", "remove_component"
+            "get_components", "get_properties", "set_property", "set_properties", "add_component", "ensure_component", "remove_component", "set_component_enabled"
         };
 
         protected override Dictionary<string, List<ParameterInfo>> ActionParameters => new Dictionary<string, List<ParameterInfo>>
@@ -69,6 +69,17 @@ namespace AIBridgeCLI.Commands
                 new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false"),
                 new ParameterInfo("typeName", "Type name of the component (e.g., BoxCollider, Rigidbody)", true)
             },
+            ["ensure_component"] = new List<ParameterInfo>
+            {
+                new ParameterInfo("path", "Path to the GameObject", false),
+                new ParameterInfo("instanceId", "Instance ID of the GameObject", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false"),
+                new ParameterInfo("typeName", "Type name of the component to ensure", true)
+            },
             ["remove_component"] = new List<ParameterInfo>
             {
                 new ParameterInfo("path", "Path to the GameObject", false),
@@ -81,6 +92,32 @@ namespace AIBridgeCLI.Commands
                 new ParameterInfo("componentName", "Name of the component", false),
                 new ParameterInfo("componentIndex", "Index of the component", false),
                 new ParameterInfo("componentInstanceId", "Instance ID of the component", false)
+            },
+            ["set_properties"] = new List<ParameterInfo>
+            {
+                new ParameterInfo("path", "Path to the GameObject", false),
+                new ParameterInfo("instanceId", "Instance ID of the GameObject", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false"),
+                new ParameterInfo("componentName", "Name of the component", false),
+                new ParameterInfo("componentIndex", "Index of the component", false),
+                new ParameterInfo("json", "JSON object passed via global --json containing a properties map", false)
+            },
+            ["set_component_enabled"] = new List<ParameterInfo>
+            {
+                new ParameterInfo("path", "Path to the GameObject", false),
+                new ParameterInfo("instanceId", "Instance ID of the GameObject", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false"),
+                new ParameterInfo("componentName", "Name of the component", false),
+                new ParameterInfo("componentIndex", "Index of the component", false),
+                new ParameterInfo("enabled", "Target enabled state", true)
             }
         };
     }

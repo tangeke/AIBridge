@@ -52,7 +52,6 @@ namespace AIBridgeCLI.Commands
                 {
                     throw new ArgumentException($"Invalid JSON in --json parameter: {ex.Message}");
                 }
-                return request;
             }
 
             // Global options to exclude from params

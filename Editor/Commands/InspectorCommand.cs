@@ -10,10 +10,15 @@ namespace AIBridge.Editor
     /// Inspector operations: get_properties, set_property, get_components
     /// Supports multiple sub-commands via "action" parameter
     /// </summary>
-    public class InspectorCommand : ICommand
+    public class InspectorCommand : ICommand, IRefreshAwareCommand, ICommandMetadataProvider
     {
         public string Type => "inspector";
-        public bool RequiresRefresh => true;
+        public bool RequiresRefresh => false;
+
+        public bool ShouldRefresh(CommandRequest request)
+        {
+            return false;
+        }
 
         public CommandResult Execute(CommandRequest request)
         {
@@ -31,16 +36,45 @@ namespace AIBridge.Editor
                         return SetProperty(request);
                     case "add_component":
                         return AddComponent(request);
+                    case "ensure_component":
+                        return EnsureComponent(request);
                     case "remove_component":
                         return RemoveComponent(request);
+                    case "set_properties":
+                        return SetProperties(request);
+                    case "set_component_enabled":
+                        return SetComponentEnabled(request);
                     default:
-                        return CommandResult.Failure(request.id, $"Unknown action: {action}. Supported: get_components, get_properties, set_property, add_component, remove_component");
+                        return CommandResult.Failure(request.id, $"Unknown action: {action}. Supported: get_components, get_properties, set_property, set_properties, add_component, ensure_component, remove_component, set_component_enabled");
                 }
             }
             catch (Exception ex)
             {
                 return CommandResult.FromException(request.id, ex);
             }
+        }
+
+        public CommandMetadata GetMetadata()
+        {
+            return new CommandMetadata
+            {
+                category = "components",
+                supportsAsync = false,
+                destructive = true,
+                actions = new[]
+                {
+                    Action("get_components", "List components on a target GameObject."),
+                    Action("get_properties", "Read serialized properties from a target component."),
+                    Action("set_property", "Set a single serialized property on a component.", true),
+                    Action("set_properties", "Set multiple serialized properties on a component in one call.", true,
+                        Param("properties", "Object map of propertyName to value", true)),
+                    Action("add_component", "Add a component by type name.", true, Param("typeName", "Component type name", true)),
+                    Action("ensure_component", "Add a component only if it does not already exist.", true, Param("typeName", "Component type name", true)),
+                    Action("remove_component", "Remove a component from a GameObject.", true),
+                    Action("set_component_enabled", "Enable or disable a Behaviour component.", true,
+                        Param("enabled", "Target enabled state", true))
+                }
+            };
         }
 
         private CommandResult GetComponents(CommandRequest request)
@@ -235,32 +269,7 @@ namespace AIBridge.Editor
                 return CommandResult.Failure(request.id, "Missing 'typeName' parameter");
             }
 
-            // Try to find the type
-            System.Type componentType = null;
-
-            // Try common Unity namespaces first
-            var possibleNames = new[]
-            {
-                typeName,
-                $"UnityEngine.{typeName}",
-                $"UnityEngine.UI.{typeName}",
-                $"TMPro.{typeName}"
-            };
-
-            foreach (var name in possibleNames)
-            {
-                componentType = System.Type.GetType(name);
-                if (componentType != null) break;
-
-                // Search in all assemblies
-                foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
-                {
-                    componentType = assembly.GetType(name);
-                    if (componentType != null) break;
-                }
-
-                if (componentType != null) break;
-            }
+            var componentType = ComponentTypeResolver.Resolve(typeName);
 
             if (componentType == null)
             {
@@ -279,6 +288,48 @@ namespace AIBridge.Editor
                 gameObjectName = go.name,
                 addedComponent = newComponent.GetType().Name,
                 instanceId = newComponent.GetInstanceID()
+            });
+        }
+
+        private CommandResult EnsureComponent(CommandRequest request)
+        {
+            var go = GetTargetGameObject(request);
+            if (go == null)
+            {
+                return CommandResult.Failure(request.id, "GameObject not found");
+            }
+
+            var typeName = request.GetParam<string>("typeName");
+            if (string.IsNullOrEmpty(typeName))
+            {
+                return CommandResult.Failure(request.id, "Missing 'typeName' parameter");
+            }
+
+            var componentType = ComponentTypeResolver.Resolve(typeName);
+            if (componentType == null || !typeof(Component).IsAssignableFrom(componentType))
+            {
+                return CommandResult.Failure(request.id, $"Component type not found: {typeName}");
+            }
+
+            var existing = go.GetComponent(componentType);
+            if (existing != null)
+            {
+                return CommandResult.Success(request.id, new
+                {
+                    gameObjectName = go.name,
+                    componentName = existing.GetType().Name,
+                    instanceId = existing.GetInstanceID(),
+                    added = false
+                });
+            }
+
+            var added = UnityEditor.Undo.AddComponent(go, componentType);
+            return CommandResult.Success(request.id, new
+            {
+                gameObjectName = go.name,
+                componentName = added.GetType().Name,
+                instanceId = added.GetInstanceID(),
+                added = true
             });
         }
 
@@ -338,6 +389,105 @@ namespace AIBridge.Editor
             {
                 gameObjectName = go.name,
                 removedComponent = removedTypeName
+            });
+        }
+
+        private CommandResult SetProperties(CommandRequest request)
+        {
+            var go = GetTargetGameObject(request);
+            if (go == null)
+            {
+                return CommandResult.Failure(request.id, "GameObject not found");
+            }
+
+            var componentName = request.GetParam<string>("componentName", null);
+            var componentIndex = request.GetParam("componentIndex", -1);
+            var component = ResolveTargetComponent(go, componentName, componentIndex);
+            if (component == null)
+            {
+                return CommandResult.Failure(request.id, "Component not found");
+            }
+
+            var rawProperties = request.GetParam<object>("properties", null) as Dictionary<string, object>;
+            if (rawProperties == null || rawProperties.Count == 0)
+            {
+                return CommandResult.Failure(request.id, "Missing or empty 'properties' parameter");
+            }
+
+            var so = new SerializedObject(component);
+            so.UpdateIfRequiredOrScript();
+            Undo.RecordObject(component, $"Set Properties {component.GetType().Name}");
+
+            var applied = new List<object>();
+            foreach (var entry in rawProperties)
+            {
+                var prop = so.FindProperty(entry.Key);
+                if (prop == null)
+                {
+                    return CommandResult.Failure(request.id, $"Property not found: {entry.Key}");
+                }
+
+                if (!SetPropertyValue(prop, entry.Value))
+                {
+                    return CommandResult.Failure(request.id, $"Failed to set property '{entry.Key}' of type {prop.propertyType}");
+                }
+
+                applied.Add(new
+                {
+                    propertyName = entry.Key,
+                    value = GetPropertyValue(prop)
+                });
+            }
+
+            so.ApplyModifiedProperties();
+            EditorUtility.SetDirty(component);
+            if (PrefabUtility.IsPartOfPrefabInstance(component))
+            {
+                PrefabUtility.RecordPrefabInstancePropertyModifications(component);
+            }
+
+            return CommandResult.Success(request.id, new
+            {
+                gameObjectName = go.name,
+                componentName = component.GetType().Name,
+                properties = applied
+            });
+        }
+
+        private CommandResult SetComponentEnabled(CommandRequest request)
+        {
+            var go = GetTargetGameObject(request);
+            if (go == null)
+            {
+                return CommandResult.Failure(request.id, "GameObject not found");
+            }
+
+            var componentName = request.GetParam<string>("componentName", null);
+            var componentIndex = request.GetParam("componentIndex", -1);
+            var component = ResolveTargetComponent(go, componentName, componentIndex);
+            if (!(component is Behaviour behaviour))
+            {
+                return CommandResult.Failure(request.id, "Target component was not found or is not a Behaviour");
+            }
+
+            if (!request.HasParam("enabled"))
+            {
+                return CommandResult.Failure(request.id, "Missing 'enabled' parameter");
+            }
+
+            Undo.RecordObject(behaviour, $"Set Component Enabled {behaviour.GetType().Name}");
+            behaviour.enabled = request.GetParam("enabled", behaviour.enabled);
+            EditorUtility.SetDirty(behaviour);
+            if (PrefabUtility.IsPartOfPrefabInstance(behaviour))
+            {
+                PrefabUtility.RecordPrefabInstancePropertyModifications(behaviour);
+            }
+
+            return CommandResult.Success(request.id, new
+            {
+                gameObjectName = go.name,
+                componentName = behaviour.GetType().Name,
+                enabled = behaviour.enabled
             });
         }
 
@@ -985,6 +1135,28 @@ namespace AIBridge.Editor
             public bool isExpanded;
             public bool hasChildren;
             public int depth;
+        }
+
+        private static CommandActionMetadata Action(string name, string description, bool destructive = false, params CommandParameterMetadata[] parameters)
+        {
+            return new CommandActionMetadata
+            {
+                name = name,
+                description = description,
+                destructive = destructive,
+                parameters = parameters
+            };
+        }
+
+        private static CommandParameterMetadata Param(string name, string description, bool required, string defaultValue = null)
+        {
+            return new CommandParameterMetadata
+            {
+                name = name,
+                description = description,
+                required = required,
+                defaultValue = defaultValue
+            };
         }
     }
 }
