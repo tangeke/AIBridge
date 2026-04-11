@@ -164,7 +164,7 @@ namespace AIBridge.Editor
                 }
 
                 var filePath = Path.Combine(resultsDir, $"{result.id}.json");
-                var json = JsonConvert.SerializeObject(result, Formatting.Indented, new JsonSerializerSettings
+            var json = JsonConvert.SerializeObject(result, Formatting.None, new JsonSerializerSettings
                 {
                     NullValueHandling = NullValueHandling.Ignore,
                     ReferenceLoopHandling = ReferenceLoopHandling.Ignore

@@ -47,15 +47,31 @@ namespace AIBridgeCLI.Core
 
             WriteJsonAtomically(Path.Combine(_commandsDir, $"{request.id}.json"), request);
 
-            // Wait for result
-            var startTime = DateTime.Now;
+            return WaitForTerminalResult(
+                request.id,
+                request.type,
+                request.clientId,
+                request.sessionId,
+                request.submittedAtUtc,
+                () => TryReadCommandResult(resultFile));
+        }
+
+        private CommandResult WaitForTerminalResult(
+            string commandId,
+            string commandType,
+            string clientId,
+            string sessionId,
+            string submittedAtUtc,
+            Func<CommandResult> readResult)
+        {
+            var startTime = DateTime.UtcNow;
             CommandResult lastSeen = null;
 
-            while ((DateTime.Now - startTime).TotalMilliseconds < _timeout)
+            using (var watcher = CreateResultWatcher(commandId))
             {
-                if (File.Exists(resultFile))
+                while ((DateTime.UtcNow - startTime).TotalMilliseconds < _timeout)
                 {
-                    var result = TryReadCommandResult(resultFile);
+                    var result = readResult();
                     if (result != null)
                     {
                         lastSeen = result;
@@ -64,20 +80,34 @@ namespace AIBridgeCLI.Core
                             return result;
                         }
                     }
-                }
 
-                Thread.Sleep(_pollInterval);
+                    var elapsedMs = (int)Math.Max(0d, (DateTime.UtcNow - startTime).TotalMilliseconds);
+                    var remainingMs = _timeout - elapsedMs;
+                    if (remainingMs <= 0)
+                    {
+                        break;
+                    }
+
+                    if (watcher != null && watcher.IsHealthy)
+                    {
+                        watcher.Wait(Math.Min(remainingMs, Math.Max(_pollInterval, 250)));
+                    }
+                    else
+                    {
+                        Thread.Sleep(Math.Min(remainingMs, _pollInterval));
+                    }
+                }
             }
 
             return new CommandResult
             {
-                id = request.id,
+                id = commandId,
                 success = false,
-                type = request.type,
-                clientId = request.clientId,
-                sessionId = request.sessionId,
+                type = commandType,
+                clientId = clientId,
+                sessionId = sessionId,
                 status = CommandStatus.Timeout,
-                submittedAtUtc = request.submittedAtUtc,
+                submittedAtUtc = submittedAtUtc,
                 queuedAtUtc = lastSeen?.queuedAtUtc,
                 startedAtUtc = lastSeen?.startedAtUtc,
                 error = lastSeen == null
@@ -133,36 +163,7 @@ namespace AIBridgeCLI.Core
 
         public CommandResult WaitForCommand(string commandId)
         {
-            var startTime = DateTime.Now;
-            CommandResult lastSeen = null;
-
-            while ((DateTime.Now - startTime).TotalMilliseconds < _timeout)
-            {
-                var result = GetStatus(commandId);
-                if (result != null)
-                {
-                    lastSeen = result;
-                    if (CommandStatus.IsTerminal(result.status))
-                    {
-                        return result;
-                    }
-                }
-
-                Thread.Sleep(_pollInterval);
-            }
-
-            return new CommandResult
-            {
-                id = commandId,
-                success = false,
-                status = CommandStatus.Timeout,
-                error = lastSeen == null
-                    ? $"Timeout waiting for command {commandId}."
-                    : $"Timeout waiting for command {commandId}. Last known status: {lastSeen.status}.",
-                data = lastSeen?.data,
-                startedAtUtc = lastSeen?.startedAtUtc,
-                queuedAtUtc = lastSeen?.queuedAtUtc
-            };
+            return WaitForTerminalResult(commandId, null, null, null, null, () => GetStatus(commandId));
         }
 
         public bool RequestCancellation(string commandId, string reason = null)
@@ -252,25 +253,89 @@ namespace AIBridgeCLI.Core
             var json = JsonConvert.SerializeObject(value, Formatting.None);
             File.WriteAllText(tempPath, json, new UTF8Encoding(false));
 
+            for (var attempt = 0; attempt < 5; attempt++)
+            {
+                try
+                {
+                    if (File.Exists(filePath))
+                    {
+                        File.Replace(tempPath, filePath, null, true);
+                    }
+                    else
+                    {
+                        File.Move(tempPath, filePath);
+                    }
+
+                    return;
+                }
+                catch (IOException) when (attempt < 4)
+                {
+                    Thread.Sleep(10 * (attempt + 1));
+                }
+                catch (UnauthorizedAccessException) when (attempt < 4)
+                {
+                    Thread.Sleep(10 * (attempt + 1));
+                }
+            }
+
+            if (File.Exists(filePath))
+            {
+                File.Delete(filePath);
+            }
+
+            File.Move(tempPath, filePath);
+        }
+
+        private ResultWatcher CreateResultWatcher(string commandId)
+        {
             try
             {
-                if (File.Exists(filePath))
-                {
-                    File.Replace(tempPath, filePath, null, true);
-                }
-                else
-                {
-                    File.Move(tempPath, filePath);
-                }
+                return new ResultWatcher(_resultsDir, $"{commandId}.json");
             }
             catch
             {
-                if (File.Exists(filePath))
-                {
-                    File.Delete(filePath);
-                }
+                return null;
+            }
+        }
 
-                File.Move(tempPath, filePath);
+        private sealed class ResultWatcher : IDisposable
+        {
+            private readonly AutoResetEvent _signal = new AutoResetEvent(false);
+            private readonly FileSystemWatcher _watcher;
+
+            public bool IsHealthy { get; private set; } = true;
+
+            public ResultWatcher(string resultsDir, string fileName)
+            {
+                _watcher = new FileSystemWatcher(resultsDir, fileName)
+                {
+                    IncludeSubdirectories = false,
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.CreationTime
+                };
+
+                FileSystemEventHandler onChange = (_, __) => _signal.Set();
+                RenamedEventHandler onRename = (_, __) => _signal.Set();
+
+                _watcher.Created += onChange;
+                _watcher.Changed += onChange;
+                _watcher.Renamed += onRename;
+                _watcher.Error += (_, __) =>
+                {
+                    IsHealthy = false;
+                    _signal.Set();
+                };
+                _watcher.EnableRaisingEvents = true;
+            }
+
+            public void Wait(int timeoutMs)
+            {
+                _signal.WaitOne(timeoutMs);
+            }
+
+            public void Dispose()
+            {
+                _watcher?.Dispose();
+                _signal.Dispose();
             }
         }
 

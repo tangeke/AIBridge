@@ -494,7 +494,7 @@ namespace AIBridge.Editor
                 }
 
                 var filePath = Path.Combine(resultsDir, $"{request.id}.json");
-                var json = JsonConvert.SerializeObject(result, Formatting.Indented, new JsonSerializerSettings
+            var json = JsonConvert.SerializeObject(result, Formatting.None, new JsonSerializerSettings
                 {
                     NullValueHandling = NullValueHandling.Ignore,
                     ReferenceLoopHandling = ReferenceLoopHandling.Ignore
@@ -532,26 +532,37 @@ namespace AIBridge.Editor
             var tempPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
             File.WriteAllText(tempPath, contents, Encoding.UTF8);
 
-            try
+            for (var attempt = 0; attempt < 5; attempt++)
             {
-                if (File.Exists(filePath))
+                try
                 {
-                    File.Replace(tempPath, filePath, null, true);
-                }
-                else
-                {
-                    File.Move(tempPath, filePath);
-                }
-            }
-            catch
-            {
-                if (File.Exists(filePath))
-                {
-                    File.Delete(filePath);
-                }
+                    if (File.Exists(filePath))
+                    {
+                        File.Replace(tempPath, filePath, null, true);
+                    }
+                    else
+                    {
+                        File.Move(tempPath, filePath);
+                    }
 
-                File.Move(tempPath, filePath);
+                    return;
+                }
+                catch (IOException) when (attempt < 4)
+                {
+                    System.Threading.Thread.Sleep(10 * (attempt + 1));
+                }
+                catch (UnauthorizedAccessException) when (attempt < 4)
+                {
+                    System.Threading.Thread.Sleep(10 * (attempt + 1));
+                }
             }
+
+            if (File.Exists(filePath))
+            {
+                File.Delete(filePath);
+            }
+
+            File.Move(tempPath, filePath);
         }
 
         private static CommandRequest CloneRequest(CommandRequest request)
@@ -656,7 +667,7 @@ namespace AIBridge.Editor
 
             Directory.CreateDirectory(pendingDir);
             var filePath = GetPendingUnityCompilePath(pending.Request.id);
-            var json = JsonConvert.SerializeObject(pending, Formatting.Indented, new JsonSerializerSettings
+            var json = JsonConvert.SerializeObject(pending, Formatting.None, new JsonSerializerSettings
             {
                 NullValueHandling = NullValueHandling.Ignore
             });
