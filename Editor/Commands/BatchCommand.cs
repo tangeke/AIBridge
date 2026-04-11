@@ -7,10 +7,77 @@ namespace AIBridge.Editor
     /// Batch command execution.
     /// Supports executing multiple commands in a single request.
     /// </summary>
-    public class BatchCommand : ICommand
+    public class BatchCommand : ICommand, IRefreshAwareCommand, ICommandMetadataProvider
     {
         public string Type => "batch";
-        public bool RequiresRefresh => true;
+        public bool RequiresRefresh => false;
+
+        public bool ShouldRefresh(CommandRequest request)
+        {
+            var commandsParam = request.GetParam<object>("commands");
+            var commands = commandsParam as List<object>;
+            if (commands == null || commands.Count == 0)
+            {
+                return false;
+            }
+
+            foreach (var cmdObj in commands)
+            {
+                if (!(cmdObj is Dictionary<string, object> cmdDict))
+                {
+                    continue;
+                }
+
+                var type = cmdDict.ContainsKey("type") ? cmdDict["type"]?.ToString() : null;
+                if (string.IsNullOrWhiteSpace(type) || !CommandRegistry.TryGetCommand(type, out var command))
+                {
+                    continue;
+                }
+
+                var commandParams = cmdDict.ContainsKey("params")
+                    ? cmdDict["params"] as Dictionary<string, object>
+                    : null;
+                var sharedParams = request.GetParam<object>("sharedParams") as Dictionary<string, object>;
+                var mergedParams = MergeParams(sharedParams, commandParams);
+                var subRequest = new CommandRequest
+                {
+                    id = request.id,
+                    type = type,
+                    @params = mergedParams
+                };
+
+                if (command is IRefreshAwareCommand refreshAwareCommand)
+                {
+                    if (refreshAwareCommand.ShouldRefresh(subRequest))
+                    {
+                        return true;
+                    }
+                }
+                else if (command.RequiresRefresh)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public CommandMetadata GetMetadata()
+        {
+            return new CommandMetadata
+            {
+                category = "workflow",
+                supportsAsync = false,
+                destructive = true,
+                actions = new[]
+                {
+                    new CommandActionMetadata { name = "execute", description = "Execute multiple commands in one request.", destructive = true },
+                    new CommandActionMetadata { name = "from_file", description = "Execute batch commands from a JSON file.", destructive = true },
+                    new CommandActionMetadata { name = "from_lines", description = "CLI convenience: expand line-based commands into a batch request.", destructive = true },
+                    new CommandActionMetadata { name = "checkpointed", description = "CLI convenience: create a scene/prefab checkpoint, then execute a batch request.", destructive = true }
+                }
+            };
+        }
 
         public CommandResult Execute(CommandRequest request)
         {
