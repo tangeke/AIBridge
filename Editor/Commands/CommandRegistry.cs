@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using UnityEditor;
 
 namespace AIBridge.Editor
 {
@@ -25,44 +26,12 @@ namespace AIBridge.Editor
 
             Commands.Clear();
 
-            // Find all types implementing ICommand in Editor assemblies only
-            // Avoid scanning Runtime assemblies to prevent TypeLoadException
-            var commandTypes = AppDomain.CurrentDomain.GetAssemblies()
-                .Where(assembly =>
-                {
-                    var name = assembly.GetName().Name;
-                    // Only scan Editor assemblies and this assembly
-                    return name.Contains("Editor") ||
-                           name.Contains("AIBridge") ||
-                           name == "Assembly-CSharp-Editor";
-                })
-                .SelectMany(assembly =>
-                {
-                    try
-                    {
-                        return assembly.GetTypes();
-                    }
-                    catch
-                    {
-                        return Array.Empty<Type>();
-                    }
-                })
-                .Where(type =>
-                {
-                    try
-                    {
-                        return typeof(ICommand).IsAssignableFrom(type)
-                               && !type.IsInterface
+            var commandTypes = TypeCache.GetTypesDerivedFrom<ICommand>()
+                .Where(type => !type.IsInterface
                                && !type.IsAbstract
                                && type.Namespace != null
-                               && type.Namespace.Contains("Editor");
-                    }
-                    catch
-                    {
-                        // Ignore types that can't be loaded
-                        return false;
-                    }
-                });
+                               && type.Namespace.Contains("Editor"))
+                .OrderBy(type => type.FullName, StringComparer.Ordinal);
 
             foreach (var type in commandTypes)
             {

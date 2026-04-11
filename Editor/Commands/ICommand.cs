@@ -1,3 +1,5 @@
+using System;
+
 namespace AIBridge.Editor
 {
     /// <summary>
@@ -26,5 +28,47 @@ namespace AIBridge.Editor
         /// <param name="request">The command request containing parameters</param>
         /// <returns>Command execution result</returns>
         CommandResult Execute(CommandRequest request);
+    }
+
+    /// <summary>
+    /// Optional interface for commands whose AssetDatabase refresh requirement
+    /// depends on the specific action being executed.
+    /// </summary>
+    public interface IRefreshAwareCommand
+    {
+        bool ShouldRefresh(CommandRequest request);
+    }
+
+    [Serializable]
+    public sealed class CommandParameterMetadata
+    {
+        public string name;
+        public string description;
+        public bool required;
+        public string defaultValue;
+    }
+
+    [Serializable]
+    public sealed class CommandActionMetadata
+    {
+        public string name;
+        public string description;
+        public bool isAsync;
+        public bool destructive;
+        public CommandParameterMetadata[] parameters;
+    }
+
+    [Serializable]
+    public sealed class CommandMetadata
+    {
+        public string category;
+        public bool supportsAsync;
+        public bool destructive;
+        public CommandActionMetadata[] actions;
+    }
+
+    public interface ICommandMetadataProvider
+    {
+        CommandMetadata GetMetadata();
     }
 }

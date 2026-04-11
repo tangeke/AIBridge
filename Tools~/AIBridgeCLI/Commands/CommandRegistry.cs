@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 
 namespace AIBridgeCLI.Commands
@@ -20,20 +21,32 @@ namespace AIBridgeCLI.Commands
         {
             if (_initialized) return;
 
-            Register(new EditorCommandBuilder());
-            Register(new CompileCommandBuilder());
-            Register(new GameObjectCommandBuilder());
-            Register(new TransformCommandBuilder());
-            Register(new InspectorCommandBuilder());
-            Register(new SelectionCommandBuilder());
-            Register(new SceneCommandBuilder());
-            Register(new PrefabCommandBuilder());
-            Register(new PrefabStageCommandBuilder());
-            Register(new AssetCommandBuilder());
-            Register(new MenuItemCommandBuilder());
-            Register(new GetLogsCommandBuilder());
-            Register(new BatchCommandBuilder());
-            Register(new ScreenshotCommandBuilder());
+            _commands.Clear();
+
+            var builders = typeof(CommandRegistry).Assembly
+                .GetTypes()
+                .Where(type => typeof(ICommandBuilder).IsAssignableFrom(type)
+                               && !type.IsInterface
+                               && !type.IsAbstract
+                               && type.GetConstructor(Type.EmptyTypes) != null)
+                .Select(type =>
+                {
+                    try
+                    {
+                        return (ICommandBuilder)Activator.CreateInstance(type);
+                    }
+                    catch
+                    {
+                        return null;
+                    }
+                })
+                .Where(builder => builder != null)
+                .OrderBy(builder => builder.Type, StringComparer.OrdinalIgnoreCase);
+
+            foreach (var builder in builders)
+            {
+                Register(builder);
+            }
 
             _initialized = true;
         }
@@ -116,6 +129,8 @@ namespace AIBridgeCLI.Commands
             sb.AppendLine("  AIBridgeCLI editor log --message \"Hello World\"");
             sb.AppendLine("  AIBridgeCLI gameobject create --name \"MyCube\" --primitiveType Cube");
             sb.AppendLine("  AIBridgeCLI transform set_position --path \"Player\" --x 1 --y 2 --z 3");
+            sb.AppendLine("  AIBridgeCLI editor ping --raw");
+            sb.AppendLine("  AIBridgeCLI help prefab");
             sb.AppendLine("  AIBridgeCLI command status --id cmd_xxx");
             sb.AppendLine("  AIBridgeCLI --help");
             sb.AppendLine("  AIBridgeCLI editor --help");

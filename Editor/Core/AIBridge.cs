@@ -1,4 +1,5 @@
 using System.IO;
+using System.Collections.Generic;
 using UnityEditor;
 using UnityEngine;
 
@@ -33,6 +34,7 @@ namespace AIBridge.Editor
         public static string BridgeDirectory { get; private set; }
 
         public static string WatcherBackend => _watcher?.BackendDescription ?? "uninitialized";
+        public static Dictionary<string, object> WatcherDiagnostics => _watcher?.GetDiagnosticsSnapshot();
 
         /// <summary>
         /// Enable or disable the bridge

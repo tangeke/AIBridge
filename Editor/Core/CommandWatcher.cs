@@ -19,6 +19,7 @@ namespace AIBridge.Editor
         private static readonly TimeSpan StaleFileTimeout = TimeSpan.FromMinutes(10);
         private static readonly TimeSpan CleanupInterval = TimeSpan.FromMinutes(1);
         private static readonly TimeSpan ScreenshotCleanupInterval = TimeSpan.FromHours(1);
+        private static readonly TimeSpan WatcherHealthScanInterval = TimeSpan.FromSeconds(5);
         private static readonly TimeSpan PollingFallbackInterval = TimeSpan.FromSeconds(1);
 
         private readonly string _commandsDir;
@@ -36,6 +37,10 @@ namespace AIBridge.Editor
         private DateTime _lastCleanupTimeUtc = DateTime.MinValue;
         private DateTime _lastScreenshotCleanupTimeUtc = DateTime.MinValue;
         private DateTime _lastFallbackScanUtc = DateTime.MinValue;
+        private bool _watcherHealthy = true;
+        private long _watcherEventCount;
+        private long _watcherErrorCount;
+        private long _fallbackScanCount;
 
         public bool HasPendingWork
         {
@@ -88,11 +93,15 @@ namespace AIBridge.Editor
             ProcessPendingCommandFiles();
 
             var nowUtc = DateTime.UtcNow;
-            if (!_watcherInitialized || nowUtc - _lastFallbackScanUtc >= PollingFallbackInterval)
+            var fallbackInterval = _watcherInitialized && _watcherHealthy
+                ? WatcherHealthScanInterval
+                : PollingFallbackInterval;
+            if (!_watcherInitialized || nowUtc - _lastFallbackScanUtc >= fallbackInterval)
             {
                 QueueFilesFromDirectory(_controlDir, _pendingControlFiles, "*.json");
                 QueueFilesFromDirectory(_commandsDir, _pendingCommandFiles, "*.json");
                 _lastFallbackScanUtc = nowUtc;
+                _fallbackScanCount++;
 
                 ProcessPendingControlFiles();
                 ProcessPendingCommandFiles();
@@ -124,12 +133,28 @@ namespace AIBridge.Editor
                 NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.CreationTime
             };
 
-            FileSystemEventHandler onChange = (_, e) => onFileReady(e.FullPath);
-            RenamedEventHandler onRename = (_, e) => onFileReady(e.FullPath);
+            FileSystemEventHandler onChange = (_, e) =>
+            {
+                _watcherHealthy = true;
+                _watcherEventCount++;
+                onFileReady(e.FullPath);
+            };
+            RenamedEventHandler onRename = (_, e) =>
+            {
+                _watcherHealthy = true;
+                _watcherEventCount++;
+                onFileReady(e.FullPath);
+            };
 
             watcher.Created += onChange;
             watcher.Changed += onChange;
             watcher.Renamed += onRename;
+            watcher.Error += (_, e) =>
+            {
+                _watcherHealthy = false;
+                _watcherErrorCount++;
+                AIBridgeLogger.LogWarning($"FileSystemWatcher error, increasing fallback scans: {e.GetException()?.Message}");
+            };
             watcher.EnableRaisingEvents = true;
             return watcher;
         }
@@ -368,8 +393,8 @@ namespace AIBridge.Editor
                         return true;
                     }
 
-                    // Refresh AssetDatabase if command requires it
-                    if (command.RequiresRefresh)
+                    // Refresh AssetDatabase only when the command/action requires it
+                    if (RequiresRefresh(command, request))
                     {
                         AssetDatabase.Refresh();
                     }
@@ -405,7 +430,7 @@ namespace AIBridge.Editor
             try
             {
                 // Use Newtonsoft.Json for proper object serialization (supports anonymous types)
-                var json = JsonConvert.SerializeObject(result, Formatting.Indented, new JsonSerializerSettings
+                var json = JsonConvert.SerializeObject(result, Formatting.None, new JsonSerializerSettings
                 {
                     NullValueHandling = NullValueHandling.Ignore,
                     ReferenceLoopHandling = ReferenceLoopHandling.Ignore
@@ -466,6 +491,16 @@ namespace AIBridge.Editor
             WriteResult(result);
         }
 
+        private static bool RequiresRefresh(ICommand command, CommandRequest request)
+        {
+            if (command is IRefreshAwareCommand refreshAwareCommand)
+            {
+                return refreshAwareCommand.ShouldRefresh(request);
+            }
+
+            return command.RequiresRefresh;
+        }
+
         private CommandRequest ParseCommandRequest(string file)
         {
             var json = File.ReadAllText(file, System.Text.Encoding.UTF8);
@@ -495,6 +530,32 @@ namespace AIBridge.Editor
             }
 
             return request;
+        }
+
+        public Dictionary<string, object> GetDiagnosticsSnapshot()
+        {
+            Dictionary<string, object> pending;
+            lock (_pendingLock)
+            {
+                pending = new Dictionary<string, object>
+                {
+                    ["pendingCommandFiles"] = _pendingCommandFiles.Count,
+                    ["pendingControlFiles"] = _pendingControlFiles.Count
+                };
+            }
+
+            return new Dictionary<string, object>
+            {
+                ["backend"] = BackendDescription,
+                ["watcherInitialized"] = _watcherInitialized,
+                ["watcherHealthy"] = _watcherHealthy,
+                ["watcherEventCount"] = _watcherEventCount,
+                ["watcherErrorCount"] = _watcherErrorCount,
+                ["fallbackScanCount"] = _fallbackScanCount,
+                ["lastFallbackScanUtc"] = _lastFallbackScanUtc == DateTime.MinValue ? null : _lastFallbackScanUtc.ToString("O"),
+                ["queueCount"] = _queue.Count,
+                ["pending"] = pending
+            };
         }
 
         private void CompleteResult(CommandRequest request, CommandResult result, long executionTimeMs)
@@ -699,26 +760,37 @@ namespace AIBridge.Editor
             var tempPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
             File.WriteAllText(tempPath, contents, System.Text.Encoding.UTF8);
 
-            try
+            for (var attempt = 0; attempt < 5; attempt++)
             {
-                if (File.Exists(filePath))
+                try
                 {
-                    File.Replace(tempPath, filePath, null, true);
-                }
-                else
-                {
-                    File.Move(tempPath, filePath);
-                }
-            }
-            catch
-            {
-                if (File.Exists(filePath))
-                {
-                    File.Delete(filePath);
-                }
+                    if (File.Exists(filePath))
+                    {
+                        File.Replace(tempPath, filePath, null, true);
+                    }
+                    else
+                    {
+                        File.Move(tempPath, filePath);
+                    }
 
-                File.Move(tempPath, filePath);
+                    return;
+                }
+                catch (IOException) when (attempt < 4)
+                {
+                    System.Threading.Thread.Sleep(10 * (attempt + 1));
+                }
+                catch (UnauthorizedAccessException) when (attempt < 4)
+                {
+                    System.Threading.Thread.Sleep(10 * (attempt + 1));
+                }
             }
+
+            if (File.Exists(filePath))
+            {
+                File.Delete(filePath);
+            }
+
+            File.Move(tempPath, filePath);
         }
 
         private static Dictionary<string, object> ParseDictionary(JObject obj)
