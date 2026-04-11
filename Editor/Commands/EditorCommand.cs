@@ -12,10 +12,36 @@ namespace AIBridge.Editor
     /// Editor operations: undo, redo, compile, play mode control
     /// Supports multiple sub-commands via "action" parameter
     /// </summary>
-    public class EditorCommand : ICommand
+    public class EditorCommand : ICommand, ICommandMetadataProvider
     {
         public string Type => "editor";
         public bool RequiresRefresh => false;  // Editor commands handle refresh internally if needed
+
+        public CommandMetadata GetMetadata()
+        {
+            return new CommandMetadata
+            {
+                category = "editor",
+                supportsAsync = true,
+                destructive = true,
+                actions = new[]
+                {
+                    Action("undo", "Perform one or more undo operations."),
+                    Action("redo", "Perform one or more redo operations."),
+                    Action("compile", "Redirect to the compile command for backward compatibility.", isAsync: true),
+                    Action("refresh", "Refresh the asset database."),
+                    Action("play", "Enter play mode.", destructive: true),
+                    Action("stop", "Exit play mode.", destructive: true),
+                    Action("pause", "Pause or unpause the editor."),
+                    Action("get_state", "Get the current editor state."),
+                    Action("wait", "Wait for editor state conditions.", isAsync: true),
+                    Action("get_context", "Get a broader editor, scene, prefab, and selection context snapshot."),
+                    Action("diagnostics", "Get bridge and watcher diagnostics."),
+                    Action("ping", "Cheap health check for round-trip latency and watcher availability."),
+                    Action("log", "Write a message to the Unity console.")
+                }
+            };
+        }
 
         public CommandResult Execute(CommandRequest request)
         {
@@ -48,10 +74,12 @@ namespace AIBridge.Editor
                         return GetContext(request);
                     case "diagnostics":
                         return GetDiagnostics(request);
+                    case "ping":
+                        return Ping(request);
                     case "log":
                         return Log(request);
                     default:
-                        return CommandResult.Failure(request.id, $"Unknown action: {action}. Supported: undo, redo, compile, refresh, play, stop, pause, get_state, wait, get_context, diagnostics, log");
+                        return CommandResult.Failure(request.id, $"Unknown action: {action}. Supported: undo, redo, compile, refresh, play, stop, pause, get_state, wait, get_context, diagnostics, ping, log");
                 }
             }
             catch (Exception ex)
@@ -203,6 +231,19 @@ namespace AIBridge.Editor
             });
         }
 
+        private CommandResult Ping(CommandRequest request)
+        {
+            return CommandResult.Success(request.id, new
+            {
+                ok = true,
+                isPlaying = EditorApplication.isPlaying,
+                isPaused = EditorApplication.isPaused,
+                isCompiling = EditorApplication.isCompiling,
+                isUpdating = EditorApplication.isUpdating,
+                watcherBackend = AIBridge.WatcherBackend
+            });
+        }
+
         private CommandResult Wait(CommandRequest request)
         {
             var hasAnyCondition = request.HasParam("playmode") || request.HasParam("compile") || request.HasParam("domainReload");
@@ -302,6 +343,7 @@ namespace AIBridge.Editor
                 isUpdating = EditorApplication.isUpdating,
                 domainReloadPending = EditorApplication.isCompiling || EditorApplication.isUpdating,
                 watcherBackend = AIBridge.WatcherBackend,
+                watcher = AIBridge.WatcherDiagnostics,
                 bridgeDirectory = bridgeDirectory,
                 directories = new
                 {
@@ -421,6 +463,17 @@ namespace AIBridge.Editor
                 hierarchyPath = (string)null,
                 globalId = (string)null,
                 assetPath = string.IsNullOrWhiteSpace(selectedAssetPath) ? null : selectedAssetPath
+            };
+        }
+
+        private static CommandActionMetadata Action(string name, string description, bool isAsync = false, bool destructive = false)
+        {
+            return new CommandActionMetadata
+            {
+                name = name,
+                description = description,
+                isAsync = isAsync,
+                destructive = destructive
             };
         }
     }

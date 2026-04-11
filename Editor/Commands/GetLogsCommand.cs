@@ -7,28 +7,134 @@ namespace AIBridge.Editor
     /// <summary>
     /// Get console logs from Unity Editor
     /// </summary>
-    public class GetLogsCommand : ICommand
+    public class GetLogsCommand : ICommand, ICommandMetadataProvider
     {
         public string Type => "get_logs";
         public bool RequiresRefresh => false;
 
+        public CommandMetadata GetMetadata()
+        {
+            return new CommandMetadata
+            {
+                category = "diagnostics",
+                supportsAsync = false,
+                destructive = true,
+                actions = new[]
+                {
+                    Action("get", "Read recent console logs, optionally filtered by log type."),
+                    Action("summary", "Get a summary of recent console logs."),
+                    Action("clear", "Clear the Unity console.", destructive: true)
+                }
+            };
+        }
+
         public CommandResult Execute(CommandRequest request)
         {
+            var action = request.GetParam("action", "get");
             var count = request.GetParam("count", 50);
             var logType = request.GetParam("logType", "all");
 
             try
             {
-                var logs = GetConsoleLogs(count, logType);
-                return CommandResult.Success(request.id, new
+                switch (action.ToLowerInvariant())
                 {
-                    logs = logs,
-                    count = logs.Count
-                });
+                    case "get":
+                    {
+                        var logs = GetConsoleLogs(count, logType);
+                        return CommandResult.Success(request.id, new
+                        {
+                            logs = logs,
+                            count = logs.Count
+                        });
+                    }
+                    case "clear":
+                    {
+                        var cleared = ClearConsoleLogs();
+                        return cleared
+                            ? CommandResult.Success(request.id, new { action = "clear", cleared = true })
+                            : CommandResult.Failure(request.id, "Failed to clear console logs");
+                    }
+                    case "summary":
+                    {
+                        var summary = GetConsoleLogSummary(count);
+                        return CommandResult.Success(request.id, summary);
+                    }
+                    default:
+                        return CommandResult.Failure(request.id, $"Unknown action: {action}. Supported: get, clear, summary");
+                }
             }
             catch (Exception ex)
             {
                 return CommandResult.FromException(request.id, ex);
+            }
+        }
+
+        private object GetConsoleLogSummary(int sampleCount)
+        {
+            var sampleLogs = GetConsoleLogs(sampleCount, "all");
+            var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var log in sampleLogs)
+            {
+                if (log == null || string.IsNullOrWhiteSpace(log.type))
+                {
+                    continue;
+                }
+
+                if (!counts.ContainsKey(log.type))
+                {
+                    counts[log.type] = 0;
+                }
+
+                counts[log.type]++;
+            }
+
+            return new
+            {
+                action = "summary",
+                totalConsoleEntries = GetConsoleLogCount(),
+                sampledEntries = sampleLogs.Count,
+                counts = counts,
+                latest = sampleLogs
+            };
+        }
+
+        private int GetConsoleLogCount()
+        {
+            try
+            {
+                var logEntriesType = System.Type.GetType("UnityEditor.LogEntries, UnityEditor");
+                var getCountMethod = logEntriesType?.GetMethod("GetCount", BindingFlags.Public | BindingFlags.Static);
+                if (getCountMethod == null)
+                {
+                    return 0;
+                }
+
+                return (int)getCountMethod.Invoke(null, null);
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
+        private bool ClearConsoleLogs()
+        {
+            try
+            {
+                var logEntriesType = System.Type.GetType("UnityEditor.LogEntries, UnityEditor");
+                var clearMethod = logEntriesType?.GetMethod("Clear", BindingFlags.Public | BindingFlags.Static);
+                if (clearMethod == null)
+                {
+                    return false;
+                }
+
+                clearMethod.Invoke(null, null);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                AIBridgeLogger.LogError($"Failed to clear console logs: {ex.Message}");
+                return false;
             }
         }
 
@@ -140,6 +246,16 @@ namespace AIBridge.Editor
         {
             public string message;
             public string type;
+        }
+
+        private static CommandActionMetadata Action(string name, string description, bool destructive = false)
+        {
+            return new CommandActionMetadata
+            {
+                name = name,
+                description = description,
+                destructive = destructive
+            };
         }
     }
 }

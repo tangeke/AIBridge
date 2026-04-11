@@ -12,7 +12,7 @@ namespace AIBridgeCLI.Commands
 
         public override string[] Actions => new[]
         {
-            "log", "undo", "redo", "compile", "refresh", "play", "stop", "pause", "get_state", "wait", "get_context", "diagnostics"
+            "log", "undo", "redo", "compile", "refresh", "play", "stop", "pause", "get_state", "wait", "get_context", "diagnostics", "ping"
         };
 
         protected override Dictionary<string, List<ParameterInfo>> ActionParameters => new Dictionary<string, List<ParameterInfo>>
@@ -53,6 +53,8 @@ namespace AIBridgeCLI.Commands
             },
             ["get_context"] = new List<ParameterInfo>(),
             ["diagnostics"] = new List<ParameterInfo>()
+            ,
+            ["ping"] = new List<ParameterInfo>()
         };
     }
 }
