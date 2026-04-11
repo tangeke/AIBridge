@@ -12,7 +12,7 @@ namespace AIBridgeCLI.Commands
 
         public override string[] Actions => new[]
         {
-            "create", "destroy", "find", "query", "explain_query", "resolver_diagnostics", "set_active", "rename", "duplicate", "get_info"
+            "create", "destroy", "find", "query", "explain_query", "resolver_diagnostics", "set_active", "set_state", "rename", "duplicate", "get_info"
         };
 
         protected override Dictionary<string, List<ParameterInfo>> ActionParameters => new Dictionary<string, List<ParameterInfo>>
@@ -112,6 +112,21 @@ namespace AIBridgeCLI.Commands
                 new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false"),
                 new ParameterInfo("active", "Set active state", false),
                 new ParameterInfo("toggle", "Toggle active state", false)
+            },
+            ["set_state"] = new List<ParameterInfo>
+            {
+                new ParameterInfo("path", "Path to the GameObject", false),
+                new ParameterInfo("instanceId", "Instance ID of the GameObject", false),
+                new ParameterInfo("globalId", "Stable GlobalObjectId of the GameObject", false),
+                new ParameterInfo("scene", "Scene name scope", false),
+                new ParameterInfo("scenePath", "Scene path scope", false),
+                new ParameterInfo("includePrefabStage", "Include current Prefab Stage objects", false, "false"),
+                new ParameterInfo("includeDontDestroyOnLoad", "Include DontDestroyOnLoad objects", false, "false"),
+                new ParameterInfo("active", "Set active state", false),
+                new ParameterInfo("tag", "Set tag", false),
+                new ParameterInfo("layer", "Set layer by name", false),
+                new ParameterInfo("isStatic", "Set static flag", false),
+                new ParameterInfo("newName", "Rename in the same patch call", false)
             },
             ["rename"] = new List<ParameterInfo>
             {

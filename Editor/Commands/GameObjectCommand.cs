@@ -9,10 +9,15 @@ namespace AIBridge.Editor
     /// GameObject operations: create, destroy, find, set_active, rename, duplicate
     /// Supports multiple sub-commands via "action" parameter
     /// </summary>
-    public class GameObjectCommand : ICommand
+    public class GameObjectCommand : ICommand, IRefreshAwareCommand, ICommandMetadataProvider
     {
         public string Type => "gameobject";
-        public bool RequiresRefresh => true;
+        public bool RequiresRefresh => false;
+
+        public bool ShouldRefresh(CommandRequest request)
+        {
+            return false;
+        }
 
         public CommandResult Execute(CommandRequest request)
         {
@@ -36,6 +41,8 @@ namespace AIBridge.Editor
                         return ResolverDiagnostics(request);
                     case "set_active":
                         return SetActive(request);
+                    case "set_state":
+                        return SetState(request);
                     case "rename":
                         return Rename(request);
                     case "duplicate":
@@ -43,13 +50,42 @@ namespace AIBridge.Editor
                     case "get_info":
                         return GetInfo(request);
                     default:
-                        return CommandResult.Failure(request.id, $"Unknown action: {action}. Supported: create, destroy, find, query, explain_query, resolver_diagnostics, set_active, rename, duplicate, get_info");
+                        return CommandResult.Failure(request.id, $"Unknown action: {action}. Supported: create, destroy, find, query, explain_query, resolver_diagnostics, set_active, set_state, rename, duplicate, get_info");
                 }
             }
             catch (Exception ex)
             {
                 return CommandResult.FromException(request.id, ex);
             }
+        }
+
+        public CommandMetadata GetMetadata()
+        {
+            return new CommandMetadata
+            {
+                category = "objects",
+                supportsAsync = false,
+                destructive = true,
+                actions = new[]
+                {
+                    Action("create", "Create a GameObject, optionally as a primitive.", true),
+                    Action("destroy", "Destroy a target GameObject.", true),
+                    Action("find", "Find GameObjects by name, path, tag, component, or global id."),
+                    Action("query", "Query GameObjects with richer filters and component info."),
+                    Action("explain_query", "Explain why a GameObject query matches or filters entries."),
+                    Action("resolver_diagnostics", "Inspect resolver scope and index diagnostics."),
+                    Action("set_active", "Set or toggle active state on a GameObject.", true),
+                    Action("set_state", "Patch GameObject state fields such as active, tag, layer, static flag, and name.", true,
+                        Param("active", "Explicit active state", false),
+                        Param("tag", "Tag name", false),
+                        Param("layer", "Layer name", false),
+                        Param("isStatic", "Static flag", false),
+                        Param("newName", "Optional new name", false)),
+                    Action("rename", "Rename a GameObject.", true, Param("newName", "New object name", true)),
+                    Action("duplicate", "Duplicate a GameObject.", true),
+                    Action("get_info", "Get a rich summary of a GameObject and its components.")
+                }
+            };
         }
 
         private CommandResult Create(CommandRequest request)
@@ -621,6 +657,71 @@ namespace AIBridge.Editor
             });
         }
 
+        private CommandResult SetState(CommandRequest request)
+        {
+            var go = GetTargetGameObject(request);
+            if (go == null)
+            {
+                return CommandResult.Failure(request.id, "GameObject not found");
+            }
+
+            Undo.RecordObject(go, $"Patch GameObject State {go.name}");
+
+            if (request.HasParam("active"))
+            {
+                go.SetActive(request.GetParam("active", go.activeSelf));
+            }
+
+            if (request.HasParam("newName"))
+            {
+                var newName = request.GetParam<string>("newName", go.name);
+                if (!string.IsNullOrWhiteSpace(newName))
+                {
+                    go.name = newName;
+                }
+            }
+
+            if (request.HasParam("tag"))
+            {
+                var tag = request.GetParam<string>("tag", null);
+                if (!string.IsNullOrWhiteSpace(tag))
+                {
+                    go.tag = tag;
+                }
+            }
+
+            if (request.HasParam("layer"))
+            {
+                var layerName = request.GetParam<string>("layer", null);
+                var layerIndex = LayerMask.NameToLayer(layerName ?? string.Empty);
+                if (layerIndex < 0)
+                {
+                    return CommandResult.Failure(request.id, $"Unknown layer: {layerName}");
+                }
+
+                go.layer = layerIndex;
+            }
+
+            if (request.HasParam("isStatic"))
+            {
+                go.isStatic = request.GetParam("isStatic", go.isStatic);
+            }
+
+            var path = SceneGameObjectResolver.GetLiveHierarchyPath(go.transform);
+            SceneGameObjectResolver.MarkDirty();
+
+            return CommandResult.Success(request.id, new
+            {
+                name = go.name,
+                path = path,
+                activeSelf = go.activeSelf,
+                activeInHierarchy = go.activeInHierarchy,
+                tag = go.tag,
+                layer = LayerMask.LayerToName(go.layer),
+                isStatic = go.isStatic
+            });
+        }
+
         private CommandResult Rename(CommandRequest request)
         {
             var go = GetTargetGameObject(request);
@@ -877,6 +978,28 @@ namespace AIBridge.Editor
             }
 
             return depth;
+        }
+
+        private static CommandActionMetadata Action(string name, string description, bool destructive = false, params CommandParameterMetadata[] parameters)
+        {
+            return new CommandActionMetadata
+            {
+                name = name,
+                description = description,
+                destructive = destructive,
+                parameters = parameters
+            };
+        }
+
+        private static CommandParameterMetadata Param(string name, string description, bool required, string defaultValue = null)
+        {
+            return new CommandParameterMetadata
+            {
+                name = name,
+                description = description,
+                required = required,
+                defaultValue = defaultValue
+            };
         }
 
         [Serializable]
