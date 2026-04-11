@@ -1,36 +1,68 @@
-# Repository Guidelines
+# AIBridge Agent Notes
 
-## 功能概览
-AI Bridge 是一个基于文件通信的 Unity Editor 桥接包，目标是让 AI 编码助手在不依赖 MCP 长连接的前提下稳定控制 Unity。它支持编辑器日志、刷新、编译、播放控制；GameObject 的创建、查找、重命名、复制与激活切换；Transform、Inspector、Scene、Prefab、AssetDatabase 等常见编辑器操作；截图与 GIF 录制；批量命令执行；以及 Play 模式下通过 `IAIBridgeHandler` 扩展自定义运行时命令。`Skill~/` 和 `Templates~/Rules/` 还提供了面向 Claude/Codex 的规则模板与使用说明。
+## What this repo is
+- Unity UPM package (`package.json`, Unity `2021.3`) for file-based communication between AI assistants and Unity Editor.
+- The transport is JSON files under the Unity project root `AIBridgeCache/`, not a socket service.
+- `Tools~/`, `Skill~/`, and `Templates~/` are intentional `~` folders: Unity does not import them as normal assets.
 
-## 项目结构与模块划分
-这是一个 Unity UPM 包。`Editor/` 存放编辑器侧桥接逻辑、命令注册与工具窗口；`Runtime/` 提供 Play 模式扩展接口与运行时处理器；`Tools~/AIBridgeCLI/` 是 .NET 6 CLI 源码；`Tools~/CLI/` 保存各平台已发布二进制；`Templates~/Rules/` 和 `Skill~/` 提供助手规则模板与技能说明。提交 Unity 资源时保留对应 `.meta` 文件。
+## High-value directories
+- `Editor/`: Unity Editor bridge loop, command handlers, settings UI, assistant/rule installers.
+- `Runtime/`: Play Mode bridge surface (`AIBridgeRuntime`, `IAIBridgeHandler`, `IAIBridgeAsyncHandler`).
+- `Tools~/AIBridgeCLI/`: .NET 6 CLI source.
+- `Tools~/CLI/<rid>/`: tracked published CLI outputs used by the package.
+- `Templates~/Rules/`, `Skill~/`: assistant integration templates and the AIBridge orchestration skill.
 
-## 构建、测试与开发命令
-在仓库根目录执行：
+## Real entrypoints
+- Editor side starts at `Editor/Core/AIBridge.cs` (`[InitializeOnLoad]`).
+- Editor command dispatch flows through `Editor/Core/CommandWatcher.cs` -> `Editor/Commands/CommandRegistry.cs` -> `ICommand.Execute`.
+- CLI entrypoint is `Tools~/AIBridgeCLI/Program.cs`.
+- Runtime entrypoint is `Runtime/AIBridgeRuntime.cs`.
 
-```powershell
-dotnet build Tools~/AIBridgeCLI/AIBridgeCLI.csproj
-AIBridgeCLI compile dotnet --raw
-```
+## Verified local commands
+- Build CLI: `dotnet build Tools~/AIBridgeCLI/AIBridgeCLI.csproj`
+- Use the built CLI directly from this repo when verifying help/parsing changes:
+  - `dotnet Tools~/CLI/win-x64/AIBridgeCLI.dll --help`
+- Unity-side compile check from a Unity project root:
+  - `AIBridgeCLI compile dotnet --raw`
 
-前者用于本地编译 CLI，第二条用于在 Unity 工程根目录自动探测 `.sln` 并执行外部编译检查。多平台发布流程定义在 `.github/workflows/build-cli.yml`，但日常本地开发通常不需要手动 `publish`。Unity 侧没有单独启动命令，直接把包引入 Unity 2021.3+ 工程中验证。
+## Fast verification loops
+- Minimal Unity connectivity check: `AIBridgeCLI editor ping --raw`
+- Minimal command loop check: `AIBridgeCLI editor log --message "ping" --raw`
+- Scene visibility check: `AIBridgeCLI scene get_loaded --raw`
+- Project/build-settings check: `AIBridgeCLI project get_build_settings --raw`
+- Scene QA check: `AIBridgeCLI scene validate --profile basic --raw`
+- Prefab QA check: `AIBridgeCLI prefab validate --prefabPath "Assets/...prefab" --profile basic --raw`
+- Scene checkpoint check: `AIBridgeCLI scene checkpoint_create --scenePath "Assets/...unity" --name smoke --raw`
+- Component workflow check: `AIBridgeCLI inspector ensure_component --path "Main Camera" --typeName AudioListener --raw`
+- Transform workflow check: `AIBridgeCLI transform set --path "Player" --x 1 --y 2 --z 3 --rotY 180 --raw`
+- UGUI workflow check: `AIBridgeCLI ugui create_canvas --name "AIBridgeHUD" --raw`
+- UGUI template check: `AIBridgeCLI ugui create_template --template modal --name "SmokeModal" --parentPath "Canvas" --text "Smoke" --raw`
+- Console summary check: `AIBridgeCLI get_logs summary --raw`
+- Clear console before repro: `AIBridgeCLI get_logs clear --raw`
+- GUID/path lookup sanity check: `AIBridgeCLI asset get_guid --assetPath "Assets/..." --raw`
 
-## 代码风格与命名约定
-C# 使用 4 空格缩进和 Allman 大括号风格。类型、方法、属性使用 `PascalCase`，私有字段使用 `_camelCase`，接口使用 `I` 前缀，例如 `IAIBridgeHandler`，常量沿用 `UPPER_SNAKE_CASE`。文件名应与主类型同名。优先保持现有命令式结构，不要为小改动引入额外抽象。
+## Repo-specific implementation notes
+- CLI builders are now discovered by reflection in `Tools~/AIBridgeCLI/Commands/CommandRegistry.cs`; avoid reintroducing a manual registration list unless there is a strong reason.
+- Editor-side command discovery now uses `UnityEditor.TypeCache` in `Editor/Commands/CommandRegistry.cs`; avoid broad AppDomain scans unless you need a verified fallback.
+- CLI result waiting in `Tools~/AIBridgeCLI/Core/CommandSender.cs` is now watcher-first with polling fallback; keep the fallback path intact when tuning latency.
+- Editor commands can use coarse `ICommand.RequiresRefresh`, but mixed read/write commands should prefer request-aware refresh decisions via `IRefreshAwareCommand`.
+- The main avoidable performance cost is unnecessary `AssetDatabase.Refresh()` after read-only commands, not the file transport itself.
+- `Editor/Core/CommandWatcher.cs` exposes watcher diagnostics (event count, fallback scan count, health) through `editor diagnostics`; use that before guessing about transport regressions.
+- `Program.cs` still intentionally special-cases CLI-only flows like `focus`, `command`, `multi`, and `compile dotnet`.
+- `HelpCommand` is a real Unity-side command; CLI discovery for it is exposed through `AIBridgeCLI help ...`.
+- `ComponentTypeResolver` already knows common UGUI and TMP component aliases; prefer short names like `Button`, `Image`, `TextMeshProUGUI` over fully-qualified names in new tooling/tests.
+- `ugui` is intentionally high-level: create canvas/elements/layouts first, then patch details with `ugui set_rect` / `set_text` / `set_image` instead of spamming low-level inspector writes.
+- `material get_properties` is intentionally safer in metadata-only mode by default; prefer querying a specific `propertyName` first and only request live values when you truly need them.
+- Be careful with live Unity validation in volatile projects: repeated `editor refresh --forceUpdate` + `compile unity` loops can destabilize the editor, especially when package references were just changed.
 
-## 测试与验证
-仓库当前没有独立的 NUnit、xUnit 或 Unity Test Framework 测试项目。修改 CLI 后至少执行一次 `dotnet build`；修改编辑器命令后，建议在 Unity 中手动验证一个最小闭环，例如：
+## Release / artifact rules
+- `Tools~/CLI/` binaries are tracked files, not disposable build output.
+- Multi-platform publish is handled by `.github/workflows/build-cli.yml` for `win-x64`, `linux-x64`, `osx-x64`, `osx-arm64`.
+- Local feature work normally needs `dotnet build`, not manual multi-RID `publish`.
+- Do not commit `obj/` or other temporary build artifacts.
 
-```powershell
-AIBridgeCLI editor log --message "ping"
-AIBridgeCLI scene get_hierarchy --raw
-```
-
-涉及 Runtime、截图或 GIF 的改动，还应分别在 Edit Mode 和 Play Mode 下验证。
-
-## 提交与 Pull Request 规范
-历史提交采用简短的 Conventional Commit 风格，如 `feat: add prefab hierarchy inspection command`、`fix:`、`chore:`。PR 应说明变更范围、影响目录、验证步骤；如果改动 `Editor/Tools`、截图或规则模板，请附必要截图或示例输出。修改 `Tools~/AIBridgeCLI/` 时，说明本次是否只做本地构建，还是需要额外刷新 `Tools~/CLI/` 产物。
-
-## 配置与仓库注意事项
-不要提交 `obj/` 等临时构建产物。`Tools~/CLI/` 中的二进制为已跟踪文件；本地使用只需 `build` 时，不要额外做多平台发布。涉及 Unity 工程通信时，默认交换目录为项目根下的 `AIBridgeCache/`。
+## Graphify
+- `opencode.json` enables the graphify plugin, but graph files are not guaranteed to exist in a fresh clone.
+- Only use `graphify-out/GRAPH_REPORT.md` or `graphify-out/wiki/index.md` when those files actually exist.
+- After modifying code in this repo, run:
+  - `python3 -c "from graphify.watch import _rebuild_code; from pathlib import Path; _rebuild_code(Path('.'))"`

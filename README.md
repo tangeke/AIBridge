@@ -6,13 +6,19 @@ File-based communication framework between AI Code assistants and Unity Editor.
 
 ## Features
 
-- **GameObject** - Create, destroy, find, rename, duplicate, toggle active
-- **Transform** - Position, rotation, scale, parent hierarchy, look at
-- **Component/Inspector** - Get/set properties, add/remove components
-- **Scene** - Load, save, get hierarchy, create new
+- **GameObject** - Create, destroy, find, rename, duplicate, toggle/patch state
+- **Transform** - Position, rotation, scale, parent hierarchy, sibling order, look at, combined patch updates
+- **Component/Inspector** - Get/set properties, batch-set properties, add/ensure/remove components, enable/disable behaviours
+- **Material & Shader** - Inspect material slots, assign materials, switch shaders, inspect/set shader properties
+- **UGUI** - Create canvas, panels, buttons, text, images, patch RectTransform, configure layouts
+- **UGUI Templates** - Create higher-level screen/modal/list/form templates with sane defaults
+- **Scene** - Load, save, inspect loaded scenes, set active, unload, save all, get hierarchy, create new
+- **Scene QA & Checkpoints** - Validate scenes, find missing issues, create/list/diff/restore checkpoints
 - **Prefab** - Instantiate, save, unpack, apply overrides
-- **Asset** - Search, import, refresh, find by filter
-- **Editor Control** - Compile, undo/redo, play mode, focus window
+- **Prefab QA & Checkpoints** - Validate prefab assets, find broken instances, create/list/diff/restore checkpoints
+- **Asset** - Search, import, refresh, find by filter, path/GUID lookup, exists/move/copy/delete
+- **Editor Control** - Compile, undo/redo, play mode, diagnostics, ping
+- **Project Metadata** - Build settings, tags, layers, sorting layers, package manifest queries
 - **Screenshot & GIF** - Capture game view, record animated GIFs
 - **Batch Commands** - Execute multiple commands efficiently
 - **Runtime Extension** - Custom handlers for Play mode
@@ -108,7 +114,8 @@ AI Bridge automatically starts when Unity Editor opens. Commands are processed f
 
 #### Menu Items
 - `AIBridge/Process Commands Now` - Process pending commands immediately
-- `AIBridge/Toggle Auto-Processing` - Enable/disable automatic command processing
+- `AIBridge/Open Bridge Directory` - Open the active bridge cache directory
+- `AIBridge/Toggle Debug Logging` - Enable/disable verbose bridge logging
 
 ### CLI Tool
 
@@ -124,11 +131,113 @@ AIBridgeCLI editor log --message "Hello from AI!"
 # Create a GameObject
 AIBridgeCLI gameobject create --name "MyCube" --primitiveType Cube
 
+# Patch GameObject state in one call
+AIBridgeCLI gameobject set_state --path "Player" --active true --layer Default --tag Player --newName "Hero"
+
 # Set transform position
 AIBridgeCLI transform set_position --path "MyCube" --x 1 --y 2 --z 3
 
+# Patch transform position/rotation/scale together
+AIBridgeCLI transform set --path "Player" --x 1 --y 2 --z 3 --rotY 180 --uniformScale 1.2
+
+# Reorder UI/GameObject sibling index
+AIBridgeCLI transform set_sibling_index --path "HUD/Menu" --index 0
+
+# Look at another object by path
+AIBridgeCLI transform look_at --path "Main Camera" --targetPath "Player"
+
+# Ensure/add/enable components
+AIBridgeCLI inspector ensure_component --path "Main Camera" --typeName AudioListener
+AIBridgeCLI inspector set_component_enabled --path "Main Camera" --componentName AudioListener --enabled true
+
+# Set multiple serialized properties in one call
+AIBridgeCLI inspector set_properties --path "Main Camera" --componentName Camera --json '{"properties":{"m_FieldOfView":70}}'
+
 # Get scene hierarchy
 AIBridgeCLI scene get_hierarchy
+
+# Quick connectivity check
+AIBridgeCLI editor ping --raw
+
+# List loaded scenes
+AIBridgeCLI scene get_loaded --raw
+
+# Resolve an asset GUID from path
+AIBridgeCLI asset get_guid --assetPath "Assets/Prefabs/Player.prefab" --raw
+
+# Resolve assets exactly by name, type, or both
+AIBridgeCLI asset resolve --name "SpriteShadow" --typeName Material --requireSingle true --raw
+AIBridgeCLI asset resolve --typeName ScriptableObject --searchInFolders "Assets/Data" --maxResults 20 --raw
+
+# Search first, then assign to inspector / UI image fields
+AIBridgeCLI inspector set_property --path "SomeObject" --componentName "SomeComponent" --propertyName "icon" --valueAssetPath "Assets/UI/Icons/MyIcon.png" --raw
+AIBridgeCLI ugui set_image --path "HUD/Icon" --spriteAssetPath "Assets/UI/Icons/MyIcon.png" --raw
+
+# Check whether an asset exists, copy/move/delete it
+AIBridgeCLI asset exists --assetPath "Assets/Scenes/Launch.unity" --raw
+AIBridgeCLI asset copy --assetPath "Assets/Scenes/TestScene.unity" --destinationAssetPath "Assets/Scenes/TestScene_Copy.unity" --raw
+AIBridgeCLI asset move --assetPath "Assets/Scenes/TestScene_Copy.unity" --destinationAssetPath "Assets/Scenes/TestScene_Moved.unity" --raw
+AIBridgeCLI asset delete --assetPath "Assets/Scenes/TestScene_Moved.unity" --raw
+
+# Summarize or clear Unity console logs
+AIBridgeCLI get_logs summary --raw
+AIBridgeCLI get_logs clear --raw
+
+# Scene lifecycle helpers
+AIBridgeCLI scene set_active --sceneName "Launch" --raw
+AIBridgeCLI scene save_all --raw
+AIBridgeCLI scene unload --sceneName "TestScene" --raw
+
+# Scene QA and checkpoints
+AIBridgeCLI scene validate --profile basic --raw
+AIBridgeCLI scene find_missing_scripts --raw
+AIBridgeCLI scene checkpoint_create --scenePath "Assets/Scenes/Launch.unity" --name pre_change --raw
+AIBridgeCLI scene checkpoint_list --scenePath "Assets/Scenes/Launch.unity" --raw
+AIBridgeCLI scene checkpoint_diff --scenePath "Assets/Scenes/Launch.unity" --checkpointId <id> --againstCurrent true --raw
+AIBridgeCLI scene checkpoint_restore --scenePath "Assets/Scenes/Launch.unity" --checkpointId <id> --dryRun true --raw
+
+# Project metadata helpers
+AIBridgeCLI project get_project_info --raw
+AIBridgeCLI project get_build_settings --raw
+AIBridgeCLI project get_packages --raw
+AIBridgeCLI project get_player_settings --raw
+AIBridgeCLI project get_quality_settings --raw
+AIBridgeCLI project get_physics_settings --raw
+AIBridgeCLI project get_audio_settings --raw
+
+# Material and shader helpers
+AIBridgeCLI material get_materials --path "Environment/Floor" --raw
+AIBridgeCLI material get_properties --materialAssetPath "Assets/Materials/Floor.mat" --propertyName "_BaseColor" --includeValues false --maxProperties 8 --raw
+AIBridgeCLI material set_shader --materialAssetPath "Assets/Materials/Floor.mat" --shaderName "Universal Render Pipeline/Lit" --raw
+AIBridgeCLI material set_property --materialAssetPath "Assets/Materials/Floor.mat" --propertyName "_BaseColor" --colorHex "#FFAA33FF" --raw
+
+# UGUI authoring helpers
+AIBridgeCLI ugui create_canvas --name "HUD" --raw
+AIBridgeCLI ugui create_element --kind button --name "PlayButton" --parentPath "HUD" --text "Play" --raw
+AIBridgeCLI ugui create_template --template modal --name "SettingsModal" --parentPath "HUD" --text "Settings" --raw
+AIBridgeCLI ugui create_screen --name "InventoryScreen" --parentPath "HUD" --text "Inventory" --raw
+AIBridgeCLI ugui set_text --path "HUD/PlayButton/Label" --text "Start Game" --fontSize 24 --raw
+AIBridgeCLI ugui set_rect --path "HUD/PlayButton" --anchoredX 0 --anchoredY -40 --width 220 --height 48 --raw
+AIBridgeCLI ugui set_layout --path "HUD" --layout vertical --spacing 12 --raw
+
+# Prefab QA and checkpoints
+AIBridgeCLI prefab validate --prefabPath "Assets/Prefabs/Player.prefab" --profile basic --raw
+AIBridgeCLI prefab find_broken_instances --prefabPath "Assets/Prefabs/Player.prefab" --raw
+AIBridgeCLI prefab checkpoint_create --prefabPath "Assets/Prefabs/Player.prefab" --name pre_change --raw
+AIBridgeCLI prefab checkpoint_list --prefabPath "Assets/Prefabs/Player.prefab" --raw
+AIBridgeCLI prefab checkpoint_diff --prefabPath "Assets/Prefabs/Player.prefab" --checkpointId <id> --againstCurrent true --raw
+AIBridgeCLI prefab checkpoint_restore --prefabPath "Assets/Prefabs/Player.prefab" --checkpointId <id> --dryRun true --raw
+
+# Batch convenience helpers
+AIBridgeCLI batch from_lines --file "commands.txt" --raw
+AIBridgeCLI batch checkpointed --scope scene --scenePath "Assets/Scenes/Launch.unity" --file "commands.txt" --name auto_batch --raw
+
+# Query the Unity-side command catalog
+AIBridgeCLI help prefab
+AIBridgeCLI help --query asset
+AIBridgeCLI help --category project
+AIBridgeCLI help ugui
+AIBridgeCLI help material
 
 # Get prefab hierarchy
 AIBridgeCLI prefab get_hierarchy --prefabPath "Assets/Prefabs/Player.prefab"
@@ -152,14 +261,18 @@ AIBridgeCLI screenshot gif --frameCount 60 --fps 20 --startDelay 0.5
 | `gameobject` | GameObject operations (create, destroy, find, etc.) |
 | `transform` | Transform operations (position, rotation, scale, parent) |
 | `inspector` | Component/Inspector operations |
+| `material` | Material and shader authoring operations |
+| `ugui` | UGUI authoring operations |
 | `selection` | Selection operations |
-| `scene` | Scene operations (load, save, hierarchy) |
+| `scene` | Scene operations (load, save, hierarchy, loaded-scene inspection) |
 | `prefab` | Prefab operations (instantiate, inspect, save, unpack) |
-| `asset` | AssetDatabase operations |
+| `asset` | AssetDatabase operations, including path/GUID lookup |
+| `project` | Project metadata and settings queries |
 | `menu_item` | Invoke Unity menu items |
-| `get_logs` | Get Unity console logs |
+| `get_logs` | Get, summarize, and clear Unity console logs |
 | `batch` | Execute multiple commands |
 | `screenshot` | Capture screenshots and GIF recordings |
+| `help` | Query the Unity-side command catalog |
 | `focus` | Bring Unity Editor to foreground (CLI-only) |
 
 ### Runtime Extension
